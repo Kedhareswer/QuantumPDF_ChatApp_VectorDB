@@ -103,10 +103,17 @@ class PineconeDatabase extends VectorDatabase {
   }
 
   private async openIndex(): Promise<void> {
-    const { host, dimension } = await this.pinecone.indexes.describe(this.indexName)
+    const described = await this.pinecone.indexes.describe(this.indexName)
+    const { host } = described
     // The Pinecone Local emulator has no TLS; the client assumes https.
     this.index = this.pinecone.index({ host: /^localhost(:|$)/.test(host) ? `http://${host}` : host })
-    this.indexDimension = dimension ?? null
+    try {
+      this.indexDimension = described.dimension ?? null
+    } catch {
+      // The getter throws when the server's reply has no dimension (Pinecone Local's has none).
+      // Pinecone itself then rejects vectors of the wrong length.
+      this.indexDimension = null
+    }
   }
 
   private async ensureIndex(dimension: number): Promise<PineconeIndex> {
