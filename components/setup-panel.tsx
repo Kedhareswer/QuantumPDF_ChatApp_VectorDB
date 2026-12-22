@@ -102,6 +102,9 @@ function ProviderSettings({ onRetry }: { onRetry: () => void }) {
   const [keys, setKeys] = useState<Partial<Record<string, string>>>({})
   const provider = AI_PROVIDERS[aiConfig.provider as ProviderId]
   const viaServer = aiConfig.provider === "huggingface"
+  const listed: string[] = provider?.models ?? []
+  // A saved model that is not on the list stays visible, or the field would look empty.
+  const models = !aiConfig.model || listed.includes(aiConfig.model) ? listed : [aiConfig.model, ...listed]
 
   const changeProvider = (id: string) => {
     const next = AI_PROVIDERS[id as ProviderId]
@@ -147,7 +150,7 @@ function ProviderSettings({ onRetry }: { onRetry: () => void }) {
         <Select value={aiConfig.model} onValueChange={(model) => setAIConfig({ ...aiConfig, model })}>
           <SelectTrigger id="model"><SelectValue /></SelectTrigger>
           <SelectContent>
-            {(provider?.models ?? []).map((model) => (
+            {models.map((model) => (
               <SelectItem key={model} value={model}>
                 {aiConfig.provider === "groq" && model === "minimaxai/minimax-m2.7" ? `${model} (Enterprise only)` : model}
               </SelectItem>

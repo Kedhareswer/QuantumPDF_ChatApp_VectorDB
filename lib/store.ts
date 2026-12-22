@@ -1,4 +1,4 @@
-import type { EmbeddingConfig } from "./ai-client"
+import { AIClient, type EmbeddingConfig } from "./ai-client"
 import { sanitizePipelineSettings, DEFAULT_PIPELINE_SETTINGS, type RAGPipelineSettings } from "./pipeline-settings"
 import type { ImageRef } from "./image-library"
 import type { DocumentMetadata, PipelinePhase } from "./rag-engine"
@@ -373,7 +373,7 @@ export const useAppStore = create<AppState>()(
           // OpenAI-compatible chat endpoint for this client to call. Anyone
           // persisted onto either would otherwise sit on a provider the app no
           // longer implements. Stale *model* ids are handled separately by
-          // MODEL_MIGRATIONS in lib/ai-client.ts, which remaps them at call time.
+          // MODEL_MIGRATIONS in lib/ai-client.ts, which remaps them in merge() below and again at call time.
           const removedProviders = ["replicate", "anyscale"]
           const aiConfig = state.aiConfig as Record<string, unknown> | undefined
           if (aiConfig && typeof aiConfig === "object") {
@@ -421,7 +421,10 @@ export const useAppStore = create<AppState>()(
       },
       merge: (persisted, current) => {
         const saved = (persisted && typeof persisted === "object" ? persisted : {}) as Partial<AppState>
-        return { ...current, ...saved, pipeline: sanitizePipelineSettings(saved.pipeline) }
+        const aiConfig = { ...current.aiConfig, ...saved.aiConfig }
+        // A retired model is replaced here too, so the screen names the model that will answer.
+        aiConfig.model = AIClient.normalizeModelAlias(aiConfig.provider, aiConfig.model)
+        return { ...current, ...saved, aiConfig, pipeline: sanitizePipelineSettings(saved.pipeline) }
       },
     },
   ),
