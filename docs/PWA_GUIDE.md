@@ -204,162 +204,19 @@ export function ServiceWorkerRegistration() {
 }
 ```
 
-### Service Worker Implementation
+### Service Worker
 
-> The snippet below is a simplified illustration of the caching strategies. The
-> live worker at `public/sw.js` uses `CACHE_VERSION = 'v0.1.0'` (matching the
-> `package.json` version), separate install-time precache and runtime caches,
-> cache-first for static assets (icons, screenshots, JS/CSS/fonts), network-first
-> for `/api/`, `/huggingface/`, and `/vector-db/`, stale-while-revalidate for
-> HTML, and an `/offline.html` fallback.
+`public/sw.js` is written by hand; there is no `next-pwa`.
 
-```javascript
-// public/sw.js (simplified illustration)
-const CACHE_NAME = 'quantumpdf-v0.1.0'
-const STATIC_ASSETS = [
-  '/',
-  '/manifest.webmanifest',
-  '/offline.html',
-  '/icon-192.png',
-  '/icon-512.png'
-]
+| Request | Strategy | Reason |
+|---|---|---|
+| Pages | Network first, saved copy offline | A saved page may point at scripts that a later deploy removed |
+| `/_next/static/*`, icons | Cache first | Their names change with their content |
+| Other files from this site | Network first | Their names stay the same when they change |
+| `/api/*` and other sites | Not handled | Always need the network |
+| Documents and chat | IndexedDB | See `lib/session-persistence.ts` |
 
-// Install event - cache static assets
-self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME)
-      .then((cache) => cache.addAll(STATIC_ASSETS))
-      .then(() => self.skipWaiting())
-  )
-})
-
-// Activate event - clean old caches
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((cacheNames) => {
-        return Promise.all(
-          cacheNames
-            .filter((name) => name !== CACHE_NAME)
-            .map((name) => caches.delete(name))
-        )
-      })
-      .then(() => self.clients.claim())
-  )
-})
-
-// Fetch event - network first, cache fallback
-self.addEventListener('fetch', (event) => {
-  const { request } = event
-  const url = new URL(request.url)
-
-  // Skip non-GET requests
-  if (request.method !== 'GET') return
-
-  // Skip API requests (need fresh data)
-  if (url.pathname.startsWith('/api/')) return
-
-  // Network first for HTML
-  if (request.mode === 'navigate') {
-    event.respondWith(
-      fetch(request)
-        .catch(() => caches.match('/'))
-    )
-    return
-  }
-
-  // Cache first for static assets
-  if (url.pathname.match(/\.(js|css|png|jpg|svg|woff2?)$/)) {
-    event.respondWith(
-      caches.match(request)
-        .then((cached) => cached || fetch(request))
-    )
-    return
-  }
-
-  // Network first, cache fallback for others
-  event.respondWith(
-    fetch(request)
-      .then((response) => {
-        // Clone and cache successful responses
-        if (response.ok) {
-          const clone = response.clone()
-          caches.open(CACHE_NAME)
-            .then((cache) => cache.put(request, clone))
-        }
-        return response
-      })
-      .catch(() => caches.match(request))
-  )
-})
-```
-
----
-
-## Caching Strategies
-
-### Strategy Overview
-
-| Resource Type | Strategy | Reason |
-|---------------|----------|--------|
-| App Shell | Cache First | Fast loading, rarely changes |
-| Static Assets | Cache First | Images, fonts, CSS |
-| HTML Pages | Network First | Fresh content preferred |
-| API Responses | Network Only | Requires fresh data |
-| Documents | IndexedDB | Large files, structured storage |
-
-### Runtime Caching Reference
-
-> **Note:** QuantumPDF does **not** use the `next-pwa` package. The service worker is hand-written and lives at `public/sw.js`, and the build config is `next.config.mjs` (Next.js 16 / Turbopack). The snippet below is a reference for the runtime-caching intent; the equivalent live logic is implemented directly in `public/sw.js`.
-
-```javascript
-// Reference only — not used in this repo (no next-pwa dependency)
-const withPWA = require('next-pwa')({
-  dest: 'public',
-  disable: process.env.NODE_ENV === 'development',
-  register: true,
-  skipWaiting: true,
-  runtimeCaching: [
-    {
-      urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
-      handler: 'CacheFirst',
-      options: {
-        cacheName: 'google-fonts',
-        expiration: {
-          maxEntries: 20,
-          maxAgeSeconds: 365 * 24 * 60 * 60 // 1 year
-        }
-      }
-    },
-    {
-      urlPattern: /\.(?:js|css)$/i,
-      handler: 'StaleWhileRevalidate',
-      options: {
-        cacheName: 'static-resources',
-        expiration: {
-          maxEntries: 100,
-          maxAgeSeconds: 7 * 24 * 60 * 60 // 1 week
-        }
-      }
-    },
-    {
-      urlPattern: /\.(?:png|jpg|jpeg|svg|gif|webp|ico)$/i,
-      handler: 'CacheFirst',
-      options: {
-        cacheName: 'images',
-        expiration: {
-          maxEntries: 50,
-          maxAgeSeconds: 30 * 24 * 60 * 60 // 30 days
-        }
-      }
-    }
-  ]
-})
-
-module.exports = withPWA({
-  // Next.js config
-})
-```
+Change `VERSION` in `public/sw.js` when these rules change; old caches are then deleted.
 
 ---
 

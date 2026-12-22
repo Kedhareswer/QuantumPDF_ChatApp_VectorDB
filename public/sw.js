@@ -1,13 +1,9 @@
-// QuantumPDF ChatApp Service Worker
-// Version: Update this when making significant changes to cache strategy
-// Format: v{major}.{minor}.{patch} (matches package.json version format)
-// To force cache refresh, increment the version number
+// QuantumPDF service worker: opens the app without a connection.
+// Change the version when the caching rules below change.
+const VERSION = 'v0.2.0';
+const CACHE_NAME = `quantumpdf-${VERSION}`;
+const RUNTIME_CACHE = `runtime-${VERSION}`;
 
-const CACHE_VERSION = 'v0.1.0';
-const CACHE_NAME = `quantumpdf-${CACHE_VERSION}`;
-const RUNTIME_CACHE = `runtime-${CACHE_VERSION}`;
-
-// Resources to cache immediately on install
 const PRECACHE_URLS = [
   '/',
   '/manifest.webmanifest',
@@ -18,250 +14,78 @@ const PRECACHE_URLS = [
   '/favicon-16x16.png'
 ];
 
-// Cache-first routes (static assets)
+// Only files whose name changes with their content may be served from the cache first.
 const CACHE_FIRST_ROUTES = [
-  // .wasm matters: anydoc's module is ~6MB and is content-hashed by Turbopack,
-  // so without this it falls through to networkFirst and re-writes 6MB into the
-  // runtime cache on every single page load.
-  /\.(js|css|wasm|woff2?|ttf|eot|svg)$/,
+  /^\/_next\/static\/.*\.(js|css|wasm|woff2?|ttf|svg)$/,
   /\/icon-.*\.png$/,
   /\/apple-touch-icon\.png$/
 ];
 
-// Network-first routes (API calls)
-const NETWORK_FIRST_ROUTES = [
-  /\/api\//,
-  /\/huggingface\//,
-  /\/vector-db\//
-];
-
-// Install event - cache essential resources
 self.addEventListener('install', (event) => {
-  console.log('[ServiceWorker] Install event');
-
+  // One by one: a missing file then costs only itself, where addAll would reject the whole install.
   event.waitUntil(
     caches.open(CACHE_NAME)
-      .then((cache) => {
-        console.log('[ServiceWorker] Precaching app shell');
-        // ponytail: cache.addAll() is atomic — one 404 rejects the whole install
-        // and the worker never activates, silently killing offline support. Cache
-        // each URL independently so a missing asset costs only that asset.
-        // __tests__/pwa-assets.test.ts asserts every entry here actually exists,
-        // so a drift is caught at test time rather than swallowed at runtime.
-        return Promise.all(
-          PRECACHE_URLS.map(url =>
-            cache.add(new Request(url, { cache: 'no-cache' })).catch(err => {
-              console.warn('[ServiceWorker] Precache skipped', url, err);
-            })
-          )
-        );
-      })
+      .then((cache) => Promise.all(PRECACHE_URLS.map((url) =>
+        cache.add(new Request(url, { cache: 'no-cache' })).catch((error) => console.warn('Not cached for offline use:', url, error))
+      )))
       .then(() => self.skipWaiting())
-      .catch((error) => {
-        console.error('[ServiceWorker] Precaching failed:', error);
-      })
   );
 });
 
-// Activate event - clean up old caches
 self.addEventListener('activate', (event) => {
-  console.log('[ServiceWorker] Activate event');
-
-  event.waitUntil(
-    caches.keys()
-      .then((cacheNames) => {
-        return Promise.all(
-          cacheNames
-            .filter((cacheName) => {
-              return (
-                (cacheName.startsWith('quantumpdf-') && cacheName !== CACHE_NAME) ||
-                (cacheName.startsWith('runtime-') && cacheName !== RUNTIME_CACHE)
-              );
-            })
-            .map((cacheName) => {
-              console.log('[ServiceWorker] Deleting old cache:', cacheName);
-              return caches.delete(cacheName);
-            })
-        );
-      })
-      .then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    const names = await caches.keys();
+    const old = names.filter((name) => /^(quantumpdf|runtime)-/.test(name) && name !== CACHE_NAME && name !== RUNTIME_CACHE);
+    await Promise.all(old.map((name) => caches.delete(name)));
+    await self.clients.claim();
+    // v0.1.0 served the saved page first. After a deploy its scripts are gone and the tab stays blank,
+    // so the tab in view is opened once more. Later versions ask the network first and don't need this.
+    if (old.includes('quantumpdf-v0.1.0')) {
+      const tabs = await self.clients.matchAll({ type: 'window' });
+      // Not awaited: the page is only fetched once this activation has finished.
+      for (const tab of tabs) if (tab.visibilityState === 'visible') tab.navigate(tab.url).catch(() => {});
+    }
+  })());
 });
 
-// Fetch event - implement caching strategies
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   const url = new URL(request.url);
-
-  // Skip cross-origin requests
-  if (url.origin !== location.origin) {
-    return;
-  }
-
-  // Skip non-GET requests
-  if (request.method !== 'GET') {
-    return;
-  }
-
-  // Cache-first strategy for static assets
-  if (CACHE_FIRST_ROUTES.some(pattern => pattern.test(url.pathname))) {
-    event.respondWith(cacheFirst(request));
-    return;
-  }
-
-  // Network-first strategy for API calls
-  if (NETWORK_FIRST_ROUTES.some(pattern => pattern.test(url.pathname))) {
-    event.respondWith(networkFirst(request));
-    return;
-  }
-
-  // Stale-while-revalidate for HTML pages
-  if (request.headers.get('accept')?.includes('text/html')) {
-    event.respondWith(staleWhileRevalidate(request));
-    return;
-  }
-
-  // Default to network-first
-  event.respondWith(networkFirst(request));
+  if (request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  event.respondWith(CACHE_FIRST_ROUTES.some((route) => route.test(url.pathname)) ? cacheFirst(event) : networkFirst(event));
 });
 
-// Cache-first strategy
-async function cacheFirst(request) {
-  const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request);
+const offline = () => new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
 
-  if (cached) {
-    console.log('[ServiceWorker] Cache hit:', request.url);
-    return cached;
-  }
-
-  try {
-    const response = await fetch(request);
-    if (response.ok) {
-      cache.put(request, response.clone());
-    }
-    return response;
-  } catch (error) {
-    console.error('[ServiceWorker] Fetch failed:', error);
-    return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
-  }
+/** Keep a copy without holding up the answer. */
+function keep(event, name, response) {
+  if (response.status !== 200) return;
+  const copy = response.clone();
+  event.waitUntil(caches.open(name).then((cache) => cache.put(event.request, copy)).catch(() => {}));
 }
 
-// Network-first strategy
-async function networkFirst(request) {
-  const cache = await caches.open(RUNTIME_CACHE);
-
+async function cacheFirst(event) {
+  const cached = await caches.match(event.request);
+  if (cached) return cached;
   try {
-    const response = await fetch(request);
-    if (response.ok) {
-      cache.put(request, response.clone());
-    }
+    const response = await fetch(event.request);
+    keep(event, CACHE_NAME, response);
     return response;
   } catch {
-    console.log('[ServiceWorker] Network failed, trying cache:', request.url);
-    const cached = await cache.match(request);
-
-    if (cached) {
-      return cached;
-    }
-
-    // Return offline page for HTML requests. Note: caches.match (not
-    // cache.match) — /offline.html is precached into CACHE_NAME, not the
-    // RUNTIME_CACHE opened above, so a scoped lookup always missed it.
-    if (request.headers.get('accept')?.includes('text/html')) {
-      const offlinePage = await caches.match('/offline.html');
-      if (offlinePage) return offlinePage;
-    }
-
-    return new Response('Offline', { status: 503, statusText: 'Service Unavailable' });
+    return offline();
   }
 }
 
-// Stale-while-revalidate strategy
-async function staleWhileRevalidate(request) {
-  const cache = await caches.open(CACHE_NAME);
-  const cached = await cache.match(request);
-
-  const fetchPromise = fetch(request).then((response) => {
-    if (response.ok) {
-      cache.put(request, response.clone());
-    }
+/** Pages too: a saved page may point at scripts that a later deploy removed. */
+async function networkFirst(event) {
+  try {
+    const response = await fetch(event.request);
+    keep(event, RUNTIME_CACHE, response);
     return response;
-  }).catch(() => cached);
-
-  return cached || fetchPromise;
+  } catch {
+    const runtime = await caches.open(RUNTIME_CACHE);
+    const cached = (await runtime.match(event.request)) || (await caches.match(event.request));
+    if (cached) return cached;
+    return (event.request.mode === 'navigate' && (await caches.match('/offline.html'))) || offline();
+  }
 }
-
-// Background sync for offline actions
-self.addEventListener('sync', (event) => {
-  console.log('[ServiceWorker] Background sync:', event.tag);
-
-  if (event.tag === 'sync-documents') {
-    event.waitUntil(syncDocuments());
-  }
-});
-
-async function syncDocuments() {
-  // Implement document sync logic here
-  console.log('[ServiceWorker] Syncing documents...');
-}
-
-// Push notifications (optional for future use)
-self.addEventListener('push', (event) => {
-  console.log('[ServiceWorker] Push notification received');
-
-  const options = {
-    body: event.data?.text() || 'New update available',
-    icon: '/icon-192.png',
-    badge: '/icon-72.png',
-    vibrate: [200, 100, 200],
-    data: {
-      dateOfArrival: Date.now(),
-      primaryKey: 1
-    }
-  };
-
-  event.waitUntil(
-    self.registration.showNotification('QuantumPDF ChatApp', options)
-  );
-});
-
-// Notification click handler
-self.addEventListener('notificationclick', (event) => {
-  console.log('[ServiceWorker] Notification clicked');
-  event.notification.close();
-
-  event.waitUntil(
-    clients.openWindow('/')
-  );
-});
-
-// Message handler for communication with clients
-self.addEventListener('message', (event) => {
-  console.log('[ServiceWorker] Message received:', event.data);
-
-  const type = event.data?.type;
-  if (!type) return;
-
-  if (type === 'SKIP_WAITING') {
-    self.skipWaiting();
-  }
-
-  if (type === 'CACHE_URLS' && Array.isArray(event.data.urls)) {
-    event.waitUntil(
-      caches.open(CACHE_NAME).then((cache) => {
-        return cache.addAll(event.data.urls);
-      })
-    );
-  }
-
-  if (type === 'CLEAR_CACHE') {
-    event.waitUntil(
-      caches.keys().then((cacheNames) => {
-        return Promise.all(cacheNames.map((cacheName) => caches.delete(cacheName)));
-      })
-    );
-  }
-});
-
-console.log('[ServiceWorker] Service Worker loaded');

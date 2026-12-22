@@ -61,6 +61,16 @@ describe("PWA asset inventory", () => {
     expect(cacheFirst?.[1]).toMatch(/wasm/)
   })
 
+  it("only files with a content hash and icons are cached first", () => {
+    // A saved page, or an unhashed script, would outlive the deploy it belongs to.
+    const block = readSw().match(/const CACHE_FIRST_ROUTES = \[([\s\S]*?)\];/)![1]
+    const routes = [...block.matchAll(/^\s*\/(.*)\/,?$/gm)].map((m) => new RegExp(m[1]))
+    const cachedFirst = (path: string) => routes.some((route) => route.test(path))
+    expect(routes.length).toBeGreaterThan(0)
+    expect(cachedFirst("/_next/static/chunks/0b-yoosy3p94b.js")).toBe(true)
+    expect(["/", "/clip-worker.js", "/pdf.worker.min.mjs", "/sample.pdf"].filter(cachedFirst)).toEqual([])
+  })
+
   it("layout.tsx links the manifest route that actually exists", () => {
     const layout = fs.readFileSync(path.resolve(__dirname, "..", "app", "layout.tsx"), "utf8")
     expect(layout).toContain('rel="manifest" href="/manifest.webmanifest"')
