@@ -55,7 +55,7 @@ const isPdfFile = (file: File) =>
 const ACCEPT_ATTR = [".pdf", ...SUPPORTED_EXTENSIONS.map((e) => `.${e}`)].join(",")
 
 export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessorProps) {
-  const { isProcessing, setIsProcessing, addError } = useAppStore()
+  const { isProcessing, setIsProcessing, addError, pipeline } = useAppStore()
 
   const [file, setFile] = useState<File | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -166,11 +166,16 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
         }
       }
 
+      const chunkSize = { maxChunkSize: pipeline.chunkSize, overlap: pipeline.chunkOverlap }
       const result: PDFProcessingResult | DocumentProcessingResult = isPDF
         // PDF: liteparse server route + client-side multimodal extractors
-        ? await pdfProcessor.current.processFile(file, handleProgress, { enableOCR: useOCRFallback })
+        ? await pdfProcessor.current.processFile(file, handleProgress, {
+            enableOCR: useOCRFallback,
+            ocrLanguage: pipeline.ocrLanguage,
+            chunkSize,
+          })
         // Everything else: anydoc wasm, in this tab
-        : await documentProcessor.current.processFile(file, handleProgress)
+        : await documentProcessor.current.processFile(file, handleProgress, chunkSize)
 
       // Validate processing result
       if (!result.text || result.text.trim().length === 0) {

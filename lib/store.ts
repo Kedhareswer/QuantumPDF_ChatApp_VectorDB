@@ -1,4 +1,6 @@
-import type { DocumentMetadata } from "./rag-engine"
+import type { EmbeddingConfig } from "./ai-client"
+import { sanitizePipelineSettings, DEFAULT_PIPELINE_SETTINGS, type RAGPipelineSettings } from "./pipeline-settings"
+import type { DocumentMetadata, PipelinePhase } from "./rag-engine"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 
@@ -25,6 +27,10 @@ export interface Message {
   timestamp: Date
   sources?: string[]
   metadata?: {
+    /** Set while the answer is being produced; never saved. */
+    streaming?: { phase: PipelinePhase }
+    /** The user pressed Stop before the answer (or its fact check) finished. */
+    stopped?: boolean
     responseTime?: number
     relevanceScore?: number
     retrievedChunks?: RetrievedChunk[]
@@ -109,8 +115,12 @@ interface AIConfig {
   apiKey: string
   model: string
   baseUrl?: string
+  /** Applies to answers only; rewriting and fact-checking keep their own values. */
   temperature?: number
+  /** Longest answer, in tokens; undefined = the provider default. */
   maxTokens?: number
+  /** Embed with another provider than the one that answers; undefined = same provider. */
+  embedding?: EmbeddingConfig
 }
 
 interface VectorDBConfig {
@@ -151,8 +161,8 @@ interface AppState {
   // Error handling
   errors: AppError[]
 
-  /** Fast answers: one LLM call per question (no query rewriting, no fact check). */
-  fastMode: boolean
+  /** Which steps the question-answering pipeline runs. */
+  pipeline: RAGPipelineSettings
   /** Keep documents and chat history in this browser (IndexedDB) across reloads. */
   rememberSession: boolean
 
@@ -175,7 +185,8 @@ interface AppState {
   addError: (error: Omit<AppError, "id" | "timestamp">) => void
   removeError: (id: string) => void
   clearErrors: () => void
-  setFastMode: (fast: boolean) => void
+  setPipeline: (partial: Partial<RAGPipelineSettings>) => void
+  resetPipeline: () => void
   setRememberSession: (remember: boolean) => void
 }
 
@@ -190,8 +201,7 @@ export const useAppStore = create<AppState>()(
         apiKey: "",
         model: "gpt-6-luna",
         baseUrl: "https://api.openai.com/v1",
-        temperature: 0.7,
-        maxTokens: 1000,
+        temperature: 0.1,
       },
       vectorDBConfig: {
         provider: "local",
@@ -203,7 +213,7 @@ export const useAppStore = create<AppState>()(
       sidebarOpen: false,
       sidebarCollapsed: false,
       errors: [],
-      fastMode: false,
+      pipeline: { ...DEFAULT_PIPELINE_SETTINGS },
       rememberSession: true,
 
       // Actions
@@ -233,7 +243,9 @@ export const useAppStore = create<AppState>()(
 
       restoreSession: ({ documents, messages }) => set({ documents, messages }),
 
-      setFastMode: (fastMode) => set({ fastMode }),
+      setPipeline: (partial) =>
+        set((state) => ({ pipeline: sanitizePipelineSettings({ ...state.pipeline, ...partial }) })),
+      resetPipeline: () => set({ pipeline: { ...DEFAULT_PIPELINE_SETTINGS } }),
       setRememberSession: (rememberSession) => set({ rememberSession }),
 
       setAIConfig: (config) => {
@@ -286,6 +298,7 @@ export const useAppStore = create<AppState>()(
         aiConfig: {
           ...state.aiConfig,
           apiKey: "",
+          ...(state.aiConfig.embedding && { embedding: { ...state.aiConfig.embedding, apiKey: "" } }),
         },
         vectorDBConfig: {
           ...state.vectorDBConfig,
@@ -293,11 +306,11 @@ export const useAppStore = create<AppState>()(
         },
         sidebarCollapsed: state.sidebarCollapsed,
         activeTab: state.activeTab,
-        fastMode: state.fastMode,
+        pipeline: state.pipeline,
         rememberSession: state.rememberSession,
       }),
       // Add version and migration logic
-      version: 4,
+      version: 5,
       migrate: (persistedState: unknown, version: number) => {
         if (!persistedState || typeof persistedState !== "object") {
           return persistedState
@@ -369,7 +382,25 @@ export const useAppStore = create<AppState>()(
             }
           }
         }
+
+        if (version < 5) {
+          // Temperature and max tokens were saved but never sent. The old defaults
+          // (0.7 / 1000) would now loosen and truncate answers nobody chose to change.
+          const aiConfig = state.aiConfig
+          if (aiConfig && typeof aiConfig === "object") {
+            const next = { ...(aiConfig as Record<string, unknown>) }
+            if (next.temperature === undefined || next.temperature === 0.7) next.temperature = 0.1
+            if (next.maxTokens === 1000) delete next.maxTokens
+            state.aiConfig = next
+          }
+          state.pipeline = sanitizePipelineSettings({ fastMode: state.fastMode === true })
+          delete state.fastMode
+        }
         return state;
+      },
+      merge: (persisted, current) => {
+        const saved = (persisted && typeof persisted === "object" ? persisted : {}) as Partial<AppState>
+        return { ...current, ...saved, pipeline: sanitizePipelineSettings(saved.pipeline) }
       },
     },
   ),

@@ -10,7 +10,7 @@
  * RAG pipeline already consume.
  */
 import type { ExtractedImage, MultimodalMetadata } from "@/types/multimodal-types"
-import type { TextChunk } from "./advanced-chunking"
+import { assessExtractionQuality, buildChunks, joinPages, type ChunkSizeOptions, type TextChunk } from "./advanced-chunking"
 import { EquationExtractor } from "./equation-extractor"
 import { PDFImageExtractor } from "./image-extractor"
 import { loadPdfJs } from "./pdf-client"
@@ -66,6 +66,23 @@ export interface PDFProcessingResult {
 export interface PDFProcessorRunOptions {
   enableOCR?: boolean
   ocrLanguage?: string
+  chunkSize?: ChunkSizeOptions
+}
+
+/**
+ * Hosts cap request bodies (Vercel: 4.5 MB), so bigger files cannot reach the
+ * extraction route at all. Their text is read in the browser instead.
+ */
+export const MAX_ROUTE_UPLOAD_BYTES = 4 * 1024 * 1024
+
+/** Rebuild a page's text from PDF.js text items, keeping line breaks. */
+export function joinTextItems(items: ReadonlyArray<{ str?: string; hasEOL?: boolean }>): string {
+  return items
+    .map((item) => (typeof item.str === "string" ? item.str + (item.hasEOL ? "\n" : "") : ""))
+    .join("")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
 }
 
 interface RouteResponse {
@@ -110,7 +127,7 @@ export class PdfDocumentProcessor {
 
     onProgress?.({ stage: "Parsing document with liteparse...", progress: 10, method: "liteparse" })
 
-    const route = await this.extractViaRoute(file, !!runOptions?.enableOCR)
+    const route = await this.extract(file, runOptions ?? {}, onProgress)
     if (!route.success || !route.text) {
       throw new Error(route.error || "liteparse extraction returned no text")
     }
@@ -179,12 +196,74 @@ export class PdfDocumentProcessor {
     }
   }
 
-  private async extractViaRoute(file: File, enableOCR: boolean): Promise<RouteResponse> {
+  private async extract(
+    file: File,
+    options: PDFProcessorRunOptions,
+    onProgress?: (progress: ProcessingProgress) => void,
+  ): Promise<RouteResponse> {
+    if (file.size <= MAX_ROUTE_UPLOAD_BYTES) {
+      const result = await this.extractViaRoute(file, options)
+      if (result !== "too-large") return result
+    }
+    onProgress?.({ stage: "Large file: reading it in your browser...", progress: 15, method: "pdf.js" })
+    return this.extractInBrowser(file, options)
+  }
+
+  /** Text only: no OCR and no server previews, but no upload limit either. */
+  private async extractInBrowser(file: File, options: PDFProcessorRunOptions): Promise<RouteResponse> {
+    const pdfjs = await loadPdfJs()
+    if (!pdfjs) return { success: false, error: "The PDF reader could not be loaded. Reload the page and try again." }
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), verbosity: 0 }).promise
+    try {
+      const pageTexts: string[] = []
+      for (let n = 1; n <= pdf.numPages; n++) {
+        if (this.aborted) throw new Error("Processing was cancelled")
+        const page = await pdf.getPage(n)
+        const { items } = await page.getTextContent()
+        pageTexts.push(joinTextItems(items))
+        page.cleanup()
+      }
+      const { text, pageStarts } = joinPages(pageTexts)
+      if (!text.trim()) {
+        return {
+          success: false,
+          error: `This PDF has no selectable text, and scans over ${MAX_ROUTE_UPLOAD_BYTES / 1024 / 1024} MB can't be sent for OCR. Split it into smaller files and turn on OCR.`,
+        }
+      }
+      const built = buildChunks(text, file.name, undefined, pageStarts, { size: options.chunkSize })
+      return {
+        success: true,
+        text,
+        chunks: built.chunks,
+        advancedChunks: built.advancedChunks,
+        chunkPages: built.chunkPages,
+        chunkPageEnds: built.chunkPageEnds,
+        metadata: {
+          pages: pdf.numPages,
+          successfulPages: pdf.numPages,
+          failedPages: 0,
+          processingMethod: "pdf.js (browser)",
+          extractionQuality: assessExtractionQuality(text),
+          ocrUsed: false,
+          confidence: 80,
+          warnings: options.enableOCR ? ["OCR was skipped: the file is too large to upload"] : [],
+          previews: [],
+        },
+      }
+    } finally {
+      await pdf.destroy().catch(() => {})
+    }
+  }
+
+  private async extractViaRoute(file: File, options: PDFProcessorRunOptions): Promise<RouteResponse | "too-large"> {
     const form = new FormData()
     form.append("file", file)
-    form.append("enableOCR", String(enableOCR))
+    form.append("enableOCR", String(!!options.enableOCR))
+    if (options.ocrLanguage) form.append("ocrLanguage", options.ocrLanguage)
+    if (options.chunkSize) form.append("chunkSize", JSON.stringify(options.chunkSize))
 
     const response = await fetch("/api/pdf/extract", { method: "POST", body: form })
+    if (response.status === 413) return "too-large"
     const data = (await response.json().catch(() => null)) as RouteResponse | null
 
     if (!data) {

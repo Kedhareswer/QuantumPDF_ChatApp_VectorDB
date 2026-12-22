@@ -667,6 +667,13 @@ export interface BuildChunksOptions {
    * at or before where it starts (null when none). Meant for anydoc output.
    */
   sections?: boolean
+  /** Passage length and overlap in characters; defaults to DEFAULT_CHUNK_OPTIONS. */
+  size?: ChunkSizeOptions
+}
+
+export interface ChunkSizeOptions {
+  maxChunkSize: number
+  overlap: number
 }
 
 /**
@@ -724,7 +731,14 @@ export function buildChunks(
   pageStarts?: number[],
   options: BuildChunksOptions = {},
 ) {
-  const advancedChunks = new AdvancedChunker(DEFAULT_CHUNK_OPTIONS)
+  const chunking: ChunkingOptions = options.size
+    ? {
+        ...DEFAULT_CHUNK_OPTIONS,
+        ...options.size,
+        minChunkSize: Math.min(DEFAULT_CHUNK_OPTIONS.minChunkSize, Math.floor(options.size.maxChunkSize / 4)),
+      }
+    : DEFAULT_CHUNK_OPTIONS
+  const advancedChunks = new AdvancedChunker(chunking)
     .chunkText(text, documentId, fileName)
     .filter((c) => c.content.trim().length > 0)
 

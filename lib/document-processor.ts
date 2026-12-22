@@ -9,7 +9,7 @@
  * panel keeps working. PDFs go through PdfDocumentProcessor.
  */
 import type { MultimodalMetadata } from "@/types/multimodal-types"
-import { findMarkdownHeadings, sectionAtOffset, type TextChunk } from "./advanced-chunking"
+import { findMarkdownHeadings, sectionAtOffset, type ChunkSizeOptions, type TextChunk } from "./advanced-chunking"
 import { extractDocument } from "./anydoc-client"
 import { extensionOf } from "./supported-formats"
 import { DOCXImageExtractor } from "./image-extractor"
@@ -59,6 +59,7 @@ export class DocumentProcessor {
   async processFile(
     file: File,
     onProgress?: (progress: ProcessingProgress) => void,
+    chunkSize?: ChunkSizeOptions,
   ): Promise<DocumentProcessingResult> {
     this.aborted = false
     const startTime = Date.now()
@@ -69,7 +70,7 @@ export class DocumentProcessor {
     // Read the file once: File.arrayBuffer() re-reads the blob on every call,
     // so a second read would cost another full copy of a 50MB upload.
     const buffer = await file.arrayBuffer()
-    const extraction = await extractDocument(new Uint8Array(buffer), { fileName: file.name })
+    const extraction = await extractDocument(new Uint8Array(buffer), { fileName: file.name, chunkSize })
 
     const warnings = [...extraction.warnings]
     const hasChunks = extraction.chunks.length > 0

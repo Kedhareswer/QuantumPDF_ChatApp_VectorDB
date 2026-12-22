@@ -11,7 +11,7 @@ import {
     DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu"
 import { useToast } from "@/hooks/use-toast"
-import { encodeSharedSession, toValidDate } from "@/lib/session-share"
+import { buildShareUrl, toValidDate } from "@/lib/session-share"
 import { useAppStore } from "@/lib/store"
 import { Download, FileText, Link2, Mail, RotateCcw, Share, Trash2 } from "lucide-react"
 import { useState } from "react"
@@ -300,12 +300,11 @@ Powered by QuantumPDF ChatApp`
           break
 
         case 'link': {
-          const encoded = encodeSharedSession(sessionData)
-          await navigator.clipboard.writeText(`${window.location.origin}/?session=${encoded}`)
-          
+          await navigator.clipboard.writeText(buildShareUrl(window.location.origin, sessionData))
+
           toast({
             title: "Share Link Created",
-            description: "Link copied to clipboard! Recipients can preview this chat transcript."
+            description: "Copied. The link itself contains the last 10 messages, so anyone who has it can read them."
           })
           break
         }

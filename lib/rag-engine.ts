@@ -71,6 +71,59 @@ export interface RetrievedChunk {
   truncated?: boolean
 }
 
+/** Steps a question goes through, in order; reported while an answer is produced. */
+export type PipelinePhase =
+  | "guardrails_in"
+  | "context_resolve"
+  | "query_writer"
+  | "embedding"
+  | "retrieval"
+  | "draft"
+  | "verify"
+  | "revise"
+  | "guardrails_out"
+
+export type QueryEvent =
+  | { type: "phase"; phase: PipelinePhase }
+  /** Next piece of the draft answer. */
+  | { type: "token"; delta: string }
+  /** The text shown so far was superseded (fact-check rewrite, redaction, added citations). */
+  | { type: "replace"; content: string; reason: "revision" | "redaction" | "citation" }
+
+export interface QueryOptions {
+  showThinking?: boolean
+  /** Overrides `settings.tokenBudget`. */
+  tokenBudget?: number
+  complexityLevel?: "simple" | "normal" | "complex"
+  filters?: RAGFilterOptions
+  conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>
+  sessionId?: string // For rate limiting
+  /**
+   * One LLM call: skip context resolution, query rewriting/HyDE/step-back and
+   * the fact check. Groundedness then falls back to the lexical estimate.
+   */
+  fastMode?: boolean
+  /** Pipeline switches; anything left out keeps its default. */
+  settings?: Partial<RAGPipelineSettings>
+  /** Applied to the answer itself, never to rewriting or fact-checking calls. */
+  generation?: { temperature?: number; maxTokens?: number }
+  /** Receives progress and, when streaming is on, the draft as it is written. */
+  onEvent?: (event: QueryEvent) => void
+  /** Aborting rejects the query with an AbortError. */
+  signal?: AbortSignal
+}
+
+/** What every phase of one query needs to know about it. */
+interface QueryRun {
+  settings: RAGPipelineSettings
+  generation: { temperature?: number; maxTokens?: number }
+  tokenBudget: number | "auto"
+  /** Streaming is on and someone is listening. */
+  stream: boolean
+  emit: (event: QueryEvent) => void
+  signal?: AbortSignal
+}
+
 /** Output of phase 1 (retrieval + draft answer). */
 interface Phase1Result {
   question: string
@@ -139,7 +192,7 @@ export interface EnhancedQueryResponse {
 
 import { logger } from "./logger"
 import type { TextChunk } from "./advanced-chunking"
-import { AIClient, type AIConfig } from "./ai-client"
+import { AIClient, isAbortError, type AIConfig, type ChatMessage } from "./ai-client"
 import {
     Evaluations,
     Guardrails,
@@ -147,11 +200,8 @@ import {
     createQueryEvaluation,
     storeEvaluation
 } from "./guardrails"
-import {
-    QueryProcessor,
-    getQueryProcessor,
-    type QueryAnalysis
-} from "./query-processor"
+import { effectivePipelineSettings, sanitizePipelineSettings, type RAGPipelineSettings } from "./pipeline-settings"
+import { QueryProcessor, type QueryAnalysis } from "./query-processor"
 import { getTelemetry } from "./telemetry"
 
 /** Fields the engine reads from Document.metadata (filters, importance); extra fields pass through. */
@@ -226,9 +276,6 @@ export interface RAGEngineStatus {
 }
 
 export class RAGEngine {
-  /** Chunks scoring below this fraction of the best match are dropped (see findRelevantChunks). */
-  static RELATIVE_FLOOR = 0.5
-
   private documents: Document[] = []
   private aiClient: AIClient | null = null
   private isInitialized = false
@@ -237,6 +284,8 @@ export class RAGEngine {
   private initGeneration = 0
   /** External vector store queried at retrieval time (null = in-browser index only). */
   private vectorSearch: VectorSearchFn | null = null
+  /** Chunks scoring below this fraction of the best match are dropped (see findRelevantChunks). */
+  private relativeFloor = 0.5
   
   // Advanced query processing
   private queryProcessor: QueryProcessor
@@ -252,7 +301,8 @@ export class RAGEngine {
   }
 
   constructor() {
-    this.queryProcessor = getQueryProcessor({
+    // One per engine: a shared instance leaked cached answers and settings between engines.
+    this.queryProcessor = new QueryProcessor({
       cacheEnabled: true,
       cacheTTLMs: 30 * 60 * 1000, // 30 minutes
       maxCacheSize: 500,
@@ -822,13 +872,13 @@ export class RAGEngine {
 
       // Relative floor: the absolute threshold (0.03) is below the noise floor of
       // every embedding model, so on small documents it let every chunk through.
-      // Keep chunks within RELATIVE_FLOOR of the best match. Skipped for the
+      // Keep chunks within relativeFloor of the best match. Skipped for the
       // deliberately permissive fallback searches (threshold < 0.03); chunks the
       // external vector store ranked are always kept.
       let candidateChunks = allChunks
       if (minSimilarityThreshold >= 0.03) {
         const best = Math.max(...allChunks.map((c) => c.similarity))
-        const floor = best * RAGEngine.RELATIVE_FLOOR
+        const floor = best * this.relativeFloor
         const kept = allChunks.filter((c) => c.similarity >= floor || c.remoteRank !== undefined)
         logger.debug(`Relative floor ${floor.toFixed(3)} (best ${best.toFixed(3)}): kept ${kept.length}/${allChunks.length} chunks`)
         candidateChunks = kept
@@ -1531,26 +1581,33 @@ export class RAGEngine {
     return text.substring(0, 100)
   }
 
-  async query(question: string, options?: { 
-    showThinking?: boolean, 
-    tokenBudget?: number,
-    complexityLevel?: 'simple' | 'normal' | 'complex',
-    filters?: RAGFilterOptions,
-    conversationHistory?: Array<{ role: 'user' | 'assistant'; content: string }>,
-    sessionId?: string // For rate limiting
-    /**
-     * One LLM call: skip context resolution, query rewriting/HyDE/step-back and
-     * the fact check. Groundedness then falls back to the lexical estimate.
-     */
-    fastMode?: boolean
-  }): Promise<EnhancedQueryResponse> {
+  async query(question: string, options?: QueryOptions): Promise<EnhancedQueryResponse> {
     const queryStartTime = Date.now()
     const queryId = `query_${queryStartTime}_${Math.random().toString(36).substring(7)}`
     logger.debug(`Enhanced RAG query started [${queryId}]:`, question);
 
     // Initialize processing options
     const showThinking = options?.showThinking ?? false
-    const tokenBudget = options?.tokenBudget ?? 4000
+    const requested = sanitizePipelineSettings({
+      ...options?.settings,
+      ...(options?.fastMode !== undefined && { fastMode: options.fastMode }),
+    })
+    const settings = effectivePipelineSettings(requested)
+    const run: QueryRun = {
+      settings,
+      generation: options?.generation ?? {},
+      tokenBudget: options?.tokenBudget ?? settings.tokenBudget,
+      stream: settings.streamingEnabled && !!options?.onEvent,
+      emit: (event) => options?.onEvent?.(event),
+      signal: options?.signal,
+    }
+    this.relativeFloor = settings.relativeFloor
+    this.queryProcessor.configure({
+      cacheEnabled: settings.queryCacheEnabled,
+      rewriteEnabled: settings.queryRewriteEnabled,
+      hydeEnabled: settings.hydeEnabled,
+      stepBackEnabled: settings.stepBackEnabled,
+    })
     const complexityLevel = options?.complexityLevel ?? 'normal'
     const filters = options?.filters
 
@@ -1577,7 +1634,10 @@ export class RAGEngine {
 
     try {
       // ==================== GUARDRAILS: Input Validation ====================
-      const inputValidation = Guardrails.validateQueryInput(question)
+      run.emit({ type: "phase", phase: "guardrails_in" })
+      const inputValidation: ReturnType<typeof Guardrails.validateQueryInput> = settings.inputGuardrailsEnabled
+        ? Guardrails.validateQueryInput(question)
+        : { isValid: true, errors: [], warnings: [], sanitizedInput: question }
       if (!inputValidation.isValid) {
         console.warn(`[${queryId}] Input validation failed:`, inputValidation.errors)
         return {
@@ -1592,7 +1652,9 @@ export class RAGEngine {
 
       // ==================== GUARDRAILS: Rate Limiting ====================
       const sessionId = options?.sessionId || 'default'
-      const rateLimitResult = checkRateLimit(sessionId, { windowMs: 60000, maxRequests: 30 })
+      const rateLimitResult = settings.rateLimitEnabled
+        ? checkRateLimit(sessionId, { windowMs: 60000, maxRequests: settings.rateLimitMaxPerMinute })
+        : { allowed: true, remaining: Infinity, resetTime: 0, retryAfterMs: 0 }
       if (!rateLimitResult.allowed) {
         console.warn(`[${queryId}] Rate limit exceeded for session: ${sessionId}`)
         return {
@@ -1622,10 +1684,10 @@ export class RAGEngine {
       // Resolve follow-ups ("what does it cost?") into a standalone question
       // *before* analysis, so rewriting, HyDE, embedding and the cache all see
       // the subject. Check the cache *before* calling the LLM whenever history
-      // is empty or fastMode is on (zero wasted LLM calls on cache hits).
+      // is empty or resolution is off (zero wasted LLM calls on cache hits).
       const history = options?.conversationHistory ?? []
-      const fastMode = options?.fastMode ?? false
-      const bypassCache = fastMode && history.length > 0
+      const resolveFollowUps = settings.contextResolutionEnabled
+      const bypassCache = !resolveFollowUps && history.length > 0
       const filterIds = filters?.documentIds?.length ? [...filters.documentIds].sort() : []
       const filterAuthors = filters?.authors?.length ? [...filters.authors].map((a) => a.trim().toLowerCase()).sort() : []
       const filterTags = filters?.tags?.length ? [...filters.tags].map((t) => t.trim()).sort() : []
@@ -1646,8 +1708,25 @@ export class RAGEngine {
         ...(typeof filters?.minSimilarity === 'number' ? [`|minSim:${filters.minSimilarity}`] : []),
         showThinking ? '|think' : '|nothink',
         `|complexity:${complexityLevel}`,
-        // Fast answers are unverified; never serve one where a verified answer was asked for.
-        ...(fastMode ? ['|fast'] : []),
+        // Everything else that changes the answer: an unverified answer must never be
+        // served where a verified one was asked for, nor one model's answer as another's.
+        `|model:${this.currentConfig?.provider}:${this.currentConfig?.model}:${this.aiClient.embeddingSpaceId}`,
+        `|run:${JSON.stringify([
+          settings.contextResolutionEnabled,
+          settings.queryRewriteEnabled,
+          settings.hydeEnabled,
+          settings.stepBackEnabled,
+          settings.factCheckEnabled,
+          settings.maxRevisions,
+          settings.outputGuardrailsEnabled,
+          settings.topK,
+          settings.relativeFloor,
+          settings.visionEnabled,
+          settings.imageIndexMode,
+          run.tokenBudget,
+          run.generation.temperature ?? null,
+          run.generation.maxTokens ?? null,
+        ])}`,
       ]
 
       const buildCachedReturn = (cachedResponse: NonNullable<ReturnType<QueryProcessor['getCachedResponse']>>) => ({
@@ -1671,14 +1750,18 @@ export class RAGEngine {
         }
       }
 
-      // Fast mode leaves follow-up resolution to the answering call, which sees the history.
-      const resolvedRaw = history.length > 0 && !fastMode
-        ? await this.resolveConversationContext(sanitizedQuestion, history)
+      // Without this step, follow-ups are left to the answering call, which sees the history.
+      if (history.length > 0 && resolveFollowUps) run.emit({ type: "phase", phase: "context_resolve" })
+      const resolvedRaw = history.length > 0 && resolveFollowUps
+        ? await this.resolveConversationContext(sanitizedQuestion, history, run.signal)
         : sanitizedQuestion
+      run.signal?.throwIfAborted()
 
       let resolvedQuestion = resolvedRaw
       if (resolvedRaw !== sanitizedQuestion) {
-        const resolvedValidation = Guardrails.validateQueryInput(resolvedRaw)
+        const resolvedValidation: ReturnType<typeof Guardrails.validateQueryInput> = settings.inputGuardrailsEnabled
+          ? Guardrails.validateQueryInput(resolvedRaw)
+          : { isValid: true, errors: [], warnings: [], sanitizedInput: resolvedRaw }
         if (!resolvedValidation.isValid) {
           console.warn(`[${queryId}] Resolved query validation failed:`, resolvedValidation.errors)
           return {
@@ -1694,7 +1777,7 @@ export class RAGEngine {
 
       const skipHistoryCache = bypassCache || (history.length > 0 && resolvedQuestion === sanitizedQuestion)
 
-      if (history.length > 0 && !fastMode && !skipHistoryCache) {
+      if (history.length > 0 && resolveFollowUps && !skipHistoryCache) {
         const cachedResponse = this.queryProcessor.getCachedResponse(resolvedQuestion, cacheScope)
         if (cachedResponse) {
           logger.debug(`[${queryId}] Cache HIT - returning cached response`)
@@ -1704,7 +1787,11 @@ export class RAGEngine {
       logger.debug(`[${queryId}] Cache MISS - processing query`)
 
       // ==================== ADVANCED QUERY ANALYSIS ====================
-      const queryAnalysis = await this.queryProcessor.analyzeQuery(resolvedQuestion, { useLLM: !fastMode })
+      if (settings.queryRewriteEnabled || settings.hydeEnabled || settings.stepBackEnabled) {
+        run.emit({ type: "phase", phase: "query_writer" })
+      }
+      const queryAnalysis = await this.queryProcessor.analyzeQuery(resolvedQuestion)
+      run.signal?.throwIfAborted()
       logger.debug(`[${queryId}] Query analysis:`, {
         type: queryAnalysis.queryType,
         complexity: queryAnalysis.complexity,
@@ -1717,14 +1804,13 @@ export class RAGEngine {
       // The model answers the user's (resolved) question; phase 1 uses
       // queryAnalysis.rewrittenQuery only for retrieval.
       const response = await this.processQueryEnhanced(
-        resolvedQuestion, 
-        tokenBudget, 
-        complexityLevel, 
-        showThinking, 
-        filters, 
+        resolvedQuestion,
+        complexityLevel,
+        showThinking,
+        run,
+        filters,
         options?.conversationHistory,
         queryAnalysis, // Pass query analysis for HyDE and step-back
-        fastMode
       )
 
       // ==================== CACHE STORE ====================
@@ -1761,36 +1847,37 @@ export class RAGEngine {
       }
 
     } catch (error) {
+      if (run.signal?.aborted || isAbortError(error)) throw error
       console.error("Error in enhanced RAG query:", error);
       return {
         ...defaultResponse,
-        answer: "I encountered an error while processing your request. Please try again later.",
+        answer: `I encountered an error while processing your request: ${error instanceof Error ? error.message : "unknown error"}`,
       };
     }
   }
 
   private async processQueryEnhanced(
-    question: string, 
-    tokenBudget: number, 
+    question: string,
     complexityLevel: string,
     showThinking: boolean,
+    run: QueryRun,
     filters?: RAGFilterOptions,
     conversationHistory?: Array<{ role: 'user' | 'assistant'; content: string }>,
     queryAnalysis?: QueryAnalysis,
-    fastMode = false
   ): Promise<EnhancedQueryResponse> {
     const processStartTime = Date.now()
     const queryId = `eval_${processStartTime}`
     
     // Phase-based token allocation
-    const tokenAllocation = this.calculateTokenAllocation(tokenBudget, complexityLevel)
+    const tokenAllocation = this.calculateTokenAllocation(run.tokenBudget, complexityLevel)
     
     // ==================== PHASE 1: Retrieval ====================
     const retrievalStartTime = Date.now()
     const phase1Result = await this.phase1_ContextAnalysis(
       question, 
-      tokenAllocation.context, 
-      filters, 
+      tokenAllocation.context,
+      run,
+      filters,
       conversationHistory,
       queryAnalysis // Pass query analysis for HyDE and step-back
     )
@@ -1802,7 +1889,19 @@ export class RAGEngine {
     const hasContext = (phase1Result.relevantChunks?.length ?? 0) > 0
     // Every answer grounded in documents is fact-checked, including "simple" ones:
     // the groundedness score shown to the user comes from this check.
-    const phase2Result = hasContext && !fastMode ? await this.phase2_SelfCritique(phase1Result) : null
+    let phase2Result: VerificationResult | null = null
+    const runWarnings: string[] = []
+    if (hasContext && run.settings.factCheckEnabled) {
+      run.emit({ type: "phase", phase: "verify" })
+      try {
+        phase2Result = await this.phase2_SelfCritique(phase1Result, run.signal)
+      } catch (error) {
+        if (run.signal?.aborted || isAbortError(error)) throw error
+        // The user already has a cited draft; losing it because the checker failed would be worse.
+        console.warn("Fact check failed; keeping the unchecked draft:", error)
+        runWarnings.push("The fact check could not run, so this answer is unchecked")
+      }
+    }
     
     // ==================== PHASE 3: Generation ====================
     const generationStartTime = Date.now()
@@ -1810,23 +1909,31 @@ export class RAGEngine {
       phase1Result, 
       phase2Result, 
       tokenAllocation.refinement,
-      showThinking
+      showThinking,
+      run
     )
     const generationLatencyMs = Date.now() - generationStartTime
 
     // ==================== GUARDRAILS: Output Validation ====================
     // Enforced: the sanitized answer (unsourced sensitive values redacted) is
     // what the user sees; the remaining issues travel with it as warnings.
-    const outputValidation = Guardrails.validateOutput(
-      phase3Result.answer,
-      phase1Result.context || '',
-      phase1Result.relevantChunks || []
-    )
-    phase3Result.answer = outputValidation.sanitizedOutput || phase3Result.answer
-    if (outputValidation.issues.length > 0) {
-      phase3Result.warnings = outputValidation.issues
-      console.warn(`[${queryId}] Output validation issues:`, outputValidation.issues)
+    if (run.settings.outputGuardrailsEnabled) {
+      run.emit({ type: "phase", phase: "guardrails_out" })
+      const outputValidation = Guardrails.validateOutput(
+        phase3Result.answer,
+        phase1Result.context || '',
+        phase1Result.relevantChunks || []
+      )
+      if (outputValidation.sanitizedOutput && outputValidation.sanitizedOutput !== phase3Result.answer) {
+        phase3Result.answer = outputValidation.sanitizedOutput
+        run.emit({ type: "replace", content: phase3Result.answer, reason: "redaction" })
+      }
+      if (outputValidation.issues.length > 0) {
+        runWarnings.push(...outputValidation.issues)
+        console.warn(`[${queryId}] Output validation issues:`, outputValidation.issues)
+      }
     }
+    if (runWarnings.length > 0) phase3Result.warnings = runWarnings
 
     // ==================== EVALUATION: Track Metrics ====================
     try {
@@ -1865,7 +1972,8 @@ export class RAGEngine {
     return phase3Result
   }
 
-  private calculateTokenAllocation(budget: number, complexity: string) {
+  private calculateTokenAllocation(requested: number | "auto", complexity: string) {
+    const budget = requested === "auto" ? 4000 : requested
     const allocations = {
       'simple': { context: 0.6, critique: 0.0, refinement: 0.4 },
       'normal': { context: 0.4, critique: 0.3, refinement: 0.3 },
@@ -1879,16 +1987,20 @@ export class RAGEngine {
     const allocation = allocations[complexity as keyof typeof allocations] ?? allocations.normal
 
     return {
-      context: Math.max(Math.floor(budget * allocation.context), contextFloor[complexity as keyof typeof contextFloor] ?? 5000),
+      // An explicit budget is what the user asked for: use exactly that much.
+      context: requested === "auto"
+        ? Math.max(Math.floor(budget * allocation.context), contextFloor[complexity as keyof typeof contextFloor] ?? 5000)
+        : requested,
       critique: Math.floor(budget * allocation.critique), 
       refinement: Math.floor(budget * allocation.refinement)
     }
   }
 
   private async phase1_ContextAnalysis(
-    question: string, 
-    tokenBudget: number, 
-    filters?: RAGFilterOptions, 
+    question: string,
+    tokenBudget: number,
+    run: QueryRun,
+    filters?: RAGFilterOptions,
     conversationHistory?: Array<{ role: 'user' | 'assistant'; content: string }>,
     queryAnalysis?: QueryAnalysis
   ): Promise<Phase1Result> {
@@ -1947,7 +2059,10 @@ export class RAGEngine {
       const hydeText = queryAnalysis?.hypotheticalAnswer?.trim() || ""
       const stepBackText = queryAnalysis?.stepBackQuestion?.trim() || ""
       const toEmbed = [processedQuestion, ...altQueries, ...(hydeText ? [hydeText] : []), ...(stepBackText ? [stepBackText] : [])]
+      run.emit({ type: "phase", phase: "embedding" })
       const embedded = await this.aiClient!.generateEmbeddings(toEmbed)
+      run.signal?.throwIfAborted()
+      run.emit({ type: "phase", phase: "retrieval" })
       const questionEmbedding = embedded[0]
       const alternativeEmbeddings = embedded.slice(1, 1 + altQueries.length + (hydeText ? 1 : 0))
       const stepBackEmbedding = stepBackText ? embedded[embedded.length - 1] : null
@@ -1974,7 +2089,9 @@ export class RAGEngine {
       const questionType = this.analyzeQuestionType(processedQuestion)
       const chunkLimit = this.getOptimalChunkLimit(questionType)
       // Increase chunk limit for vague questions to get more context
-      const adjustedChunkLimit = vaguenessScore > 0.4 ? Math.min(chunkLimit * 2, 15) : chunkLimit
+      const adjustedChunkLimit = run.settings.topK !== "auto"
+        ? run.settings.topK
+        : vaguenessScore > 0.4 ? Math.min(chunkLimit * 2, 15) : chunkLimit
       logger.debug(`Question type: ${questionType}, chunk limit: ${adjustedChunkLimit}`)
       
       // Find relevant chunks with question-aware boosting, RRF, and re-ranking
@@ -2144,7 +2261,9 @@ export class RAGEngine {
       messages.push({ role: "user" as const, content: userPrompt })
 
       // Generate response with low temperature for deterministic, factual responses
-      const initialResponse = await this.aiClient!.generateText(messages, { temperature: 0.1 });
+      run.signal?.throwIfAborted()
+      run.emit({ type: "phase", phase: "draft" })
+      const initialResponse = await this.writeDraft(messages, run)
       logger.debug("AI response generated, length:", initialResponse.length)
 
       // Cheap lexical groundedness estimate. The LLM verifier (phase 2) replaces
@@ -2153,6 +2272,9 @@ export class RAGEngine {
 
       // Enforce citations in response
       const responseWithCitations = this.enforceCitations(initialResponse, optimizedChunks)
+      if (responseWithCitations !== initialResponse) {
+        run.emit({ type: "replace", content: responseWithCitations, reason: "citation" })
+      }
 
       return {
         question,
@@ -2164,6 +2286,7 @@ export class RAGEngine {
         groundednessScore: groundednessResult.groundednessScore
       }
     } catch (error) {
+      if (run.signal?.aborted || isAbortError(error)) throw error
       console.error("Error in phase1_ContextAnalysis:", error)
       return {
         question,
@@ -2176,19 +2299,42 @@ export class RAGEngine {
     }
   }
 
+  /** The answering call: streamed to `run.emit` when streaming is on, otherwise in one piece. */
+  private async writeDraft(messages: ChatMessage[], run: QueryRun): Promise<string> {
+    const options = {
+      // Low by default: answers should follow the documents, not improvise.
+      temperature: run.generation.temperature ?? 0.1,
+      ...(run.generation.maxTokens !== undefined && { maxTokens: run.generation.maxTokens }),
+      signal: run.signal,
+    }
+    if (!run.stream) return this.aiClient!.generateText(messages, options)
+    let text = ""
+    await this.aiClient!.generateTextStream(
+      messages,
+      (delta) => {
+        text += delta
+        run.emit({ type: "token", delta })
+      },
+      undefined,
+      undefined,
+      options,
+    )
+    return text
+  }
+
   /**
    * LLM fact-check of `answer` against `context`: per-claim support verdicts
    * plus an overall pass/revise verdict. `verification` is null when the
    * model's JSON could not be parsed.
    */
-  private async verifyAnswer(question: string, context: string, answer: string): Promise<VerificationResult> {
+  private async verifyAnswer(question: string, context: string, answer: string, signal?: AbortSignal): Promise<VerificationResult> {
     const prompt = this.createVerificationPrompt(question, context, answer)
     const response = await this.aiClient!.generateText(
       [
         { role: "system", content: "You are a meticulous fact-checker. Return structured JSON only." },
         { role: "user", content: prompt },
       ],
-      { temperature: 0, effort: "low" }
+      { temperature: 0, effort: "low", signal }
     )
 
     const issues = this.parseCritiqueResponse(response)
@@ -2226,47 +2372,57 @@ export class RAGEngine {
     }
   }
 
-  private async phase2_SelfCritique(phase1Result: Phase1Result): Promise<VerificationResult> {
+  private async phase2_SelfCritique(phase1Result: Phase1Result, signal?: AbortSignal): Promise<VerificationResult> {
     logger.debug("Phase 2: LLM verification of the draft")
-    return this.verifyAnswer(phase1Result.question, phase1Result.context, phase1Result.initialResponse)
+    return this.verifyAnswer(phase1Result.question, phase1Result.context, phase1Result.initialResponse, signal)
   }
 
   private async phase3_Refinement(
     phase1Result: Phase1Result,
     phase2Result: VerificationResult | null,
     tokenBudget: number,
-    showThinking: boolean
+    showThinking: boolean,
+    run: QueryRun
   ): Promise<EnhancedQueryResponse> {
     logger.debug(`Phase 3: Refinement and Final Response (budget ${tokenBudget})`)
 
-    let finalResponse: string
+    let finalResponse = phase1Result.initialResponse
     let finalCheck: VerificationResult | null = phase2Result
     let refinementTokens = 0
+    let checkTokens = 0
+    let revisions = 0
 
-    if (phase2Result?.needsRevision) {
-      // The verifier found problems: rewrite the draft against them
-      const refinementPrompt = this.createRefinementPrompt(phase1Result, phase2Result)
+    while (finalCheck?.needsRevision && revisions < run.settings.maxRevisions) {
+      revisions++
+      run.emit({ type: "phase", phase: "revise" })
+      // The verifier found problems: rewrite the current text against them
+      const refinementPrompt = this.createRefinementPrompt({ ...phase1Result, initialResponse: finalResponse }, finalCheck)
       finalResponse = await this.aiClient!.generateText([
         {
           role: "system",
           content: "You are a technical writer. Produce clean, well-formatted answers grounded in the provided sources. No preamble, no meta-commentary, no confidence ratings."
         },
         { role: "user", content: refinementPrompt }
-      ], { temperature: 0.1 })
+      ], {
+        temperature: run.generation.temperature ?? 0.1,
+        ...(run.generation.maxTokens !== undefined && { maxTokens: run.generation.maxTokens }),
+        signal: run.signal,
+      })
       finalResponse = this.enforceCitations(finalResponse, phase1Result.relevantChunks)
-      refinementTokens = this.estimateTokens(refinementPrompt + finalResponse)
+      refinementTokens += this.estimateTokens(refinementPrompt + finalResponse)
+      run.emit({ type: "replace", content: this.cleanResponse(finalResponse), reason: "revision" })
 
       // Re-verify what will actually be shown, so the groundedness score and
       // hallucination flag describe the final answer rather than the draft.
+      run.emit({ type: "phase", phase: "verify" })
       try {
-        finalCheck = await this.verifyAnswer(phase1Result.question, phase1Result.context, finalResponse)
+        finalCheck = await this.verifyAnswer(phase1Result.question, phase1Result.context, finalResponse, run.signal)
+        checkTokens += finalCheck.tokensUsed
       } catch (error) {
+        if (run.signal?.aborted || isAbortError(error)) throw error
         console.warn("Re-verification failed; falling back to the lexical check:", error)
         finalCheck = null
       }
-    } else {
-      // The verifier passed the draft (or there was nothing to verify)
-      finalResponse = phase1Result.initialResponse
     }
 
     finalResponse = this.cleanResponse(finalResponse)
@@ -2283,7 +2439,7 @@ ${phase1Result.initialResponse.substring(0, 200)}${phase1Result.initialResponse.
 ${this.describeVerification(phase2Result)}
 
 ### Final Enhancement
-${phase2Result.needsRevision ? 'Revised the draft to address the issues found in review.' : 'Review found no issues; the draft is returned as written.'}
+${revisions > 0 ? 'Revised the draft to address the issues found in review.' : phase2Result.needsRevision ? 'Review found issues; revisions are switched off, so the draft is returned as written.' : 'Review found no issues; the draft is returned as written.'}
 
 ---
 
@@ -2293,7 +2449,7 @@ ${phase2Result.needsRevision ? 'Revised the draft to address the issues found in
       answer = thinkingSection + finalResponse.trim()
     }
 
-    const reasoningTokens = (phase2Result?.tokensUsed ?? 0) + refinementTokens + (finalCheck && finalCheck !== phase2Result ? finalCheck.tokensUsed : 0)
+    const reasoningTokens = (phase2Result?.tokensUsed ?? 0) + refinementTokens + checkTokens
     const tokenUsage = {
       contextTokens: phase1Result.tokensUsed,
       reasoningTokens,
@@ -2308,7 +2464,7 @@ ${phase2Result.needsRevision ? 'Revised the draft to address the issues found in
     const verification = finalCheck?.verification ?? null
     const groundednessScore = verification
       ? verification.supported / verification.total
-      : phase2Result?.needsRevision || phase1Result.groundednessScore === undefined
+      : revisions > 0 || phase1Result.groundednessScore === undefined
         ? this.checkGroundedness(finalResponse, phase1Result.relevantChunks, phase1Result.question).groundednessScore
         : phase1Result.groundednessScore
     const hallucinationDetected = verification
@@ -2323,8 +2479,10 @@ ${phase2Result.needsRevision ? 'Revised the draft to address the issues found in
       reasoning: phase2Result ? {
         initialThoughts: phase1Result.initialResponse,
         criticalReview: phase2Result.critiqueText,
-        finalRefinement: phase2Result.needsRevision
+        finalRefinement: revisions > 0
           ? "Draft revised to address the fact check"
+          : phase2Result.needsRevision
+          ? "The fact check found issues; revisions are switched off, so the draft is unchanged"
           : "Fact check passed the draft unchanged"
       } : undefined,
       qualityMetrics,
@@ -3032,7 +3190,8 @@ Answer using only the sources above. Cite every factual claim with its source la
    */
   private async resolveConversationContext(
     question: string,
-    conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>
+    conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>,
+    signal?: AbortSignal
   ): Promise<string> {
     // Check if question contains pronouns or is a follow-up
     const hasPronouns = /\b(it|this|that|these|those|they|them|he|she|him|her)\b/i.test(question)
@@ -3065,7 +3224,7 @@ Only output the resolved question, nothing else.`
         { role: "user" as const, content: contextResolutionPrompt }
       ]
 
-      const resolved = await this.aiClient!.generateText(messages, { temperature: 0.1 })
+      const resolved = await this.aiClient!.generateText(messages, { temperature: 0.1, signal })
       const resolvedMatch = resolved.match(/RESOLVED:\s*(.+)/i)
       
       if (resolvedMatch && resolvedMatch[1]) {

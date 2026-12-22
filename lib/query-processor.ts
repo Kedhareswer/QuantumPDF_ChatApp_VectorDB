@@ -276,6 +276,11 @@ export class QueryProcessor {
     this.cache = new QueryResponseCache(this.config)
   }
 
+  /** Switch individual steps on or off for the queries that follow. */
+  configure(config: Partial<QueryProcessorConfig>): void {
+    Object.assign(this.config, config)
+  }
+
   /**
    * Set the AI client for LLM operations
    */

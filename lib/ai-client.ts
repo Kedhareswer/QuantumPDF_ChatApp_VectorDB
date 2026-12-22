@@ -39,11 +39,35 @@ export interface AIConfig {
   apiKey: string // User-provided API key for the selected provider
   model: string // Model name for the selected provider
   baseUrl?: string
+  /** Embed with a different provider than the one that answers; omitted = same provider. */
+  embedding?: EmbeddingConfig
 }
+
+export interface EmbeddingConfig {
+  /** "local" forces the in-browser keyword embedding (nothing is sent anywhere). */
+  provider: AIProvider | "local"
+  /** Falls back to the chat key when the provider is the same. */
+  apiKey?: string
+  /** Falls back to the provider's default embedding model. */
+  model?: string
+  baseUrl?: string
+}
+
+export type ContentPart =
+  | { type: "text"; text: string }
+  /** `dataBase64` is the bare base64 payload, without a `data:` prefix. */
+  | { type: "image"; mimeType: string; dataBase64: string }
 
 export interface ChatMessage {
   role: "system" | "user" | "assistant"
-  content: string
+  content: string | ContentPart[]
+}
+
+/** Text of a message, leaving images out. */
+export function messageText(content: ChatMessage["content"]): string {
+  return typeof content === "string"
+    ? content
+    : content.map((part) => (part.type === "text" ? part.text : "")).filter(Boolean).join("\n")
 }
 
 export interface GenerateOptions {
@@ -55,6 +79,8 @@ export interface GenerateOptions {
    * that expose a reasoning-effort knob; ignored everywhere else.
    */
   effort?: "low" | "default"
+  /** Aborting stops the request (and any retry) and rejects with an AbortError. */
+  signal?: AbortSignal
 }
 
 type Protocol = "openai" | "anthropic" | "gemini" | "huggingface"
@@ -464,11 +490,14 @@ async function readErrorMessage(response: Response): Promise<string> {
  * provider's own error message, so a bad model id surfaces as such instead of
  * as "Bad Request".
  */
-async function fetchWithRetry(provider: string, url: string, init: RequestInit): Promise<Response> {
+async function fetchWithRetry(provider: string, url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
   let lastError: unknown
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    if (signal?.aborted) throw abortError()
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+    // Stays attached after the headers arrive, so "Stop" also ends a streaming body.
+    signal?.addEventListener("abort", () => controller.abort(), { once: true })
     try {
       const response = await fetch(url, { ...init, signal: controller.signal })
       if (response.ok) return response
@@ -482,6 +511,7 @@ async function fetchWithRetry(provider: string, url: string, init: RequestInit):
       await sleep(Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 20_000) : 500 * 2 ** (attempt - 1))
     } catch (error) {
       if (error instanceof AIProviderError) throw error
+      if (signal?.aborted) throw abortError()
       lastError = error
       if (attempt === MAX_ATTEMPTS) break
       await sleep(500 * 2 ** (attempt - 1))
@@ -490,7 +520,35 @@ async function fetchWithRetry(provider: string, url: string, init: RequestInit):
     }
   }
   const message = lastError instanceof Error ? lastError.message : String(lastError)
-  throw new AIProviderError(`${provider} request failed: ${message}`, undefined, provider)
+  // These APIs send their 401 without CORS headers, so the browser hides it and
+  // reports a rejected key as a network failure.
+  const hint = provider === "cerebras" || provider === "anthropic"
+    ? " (the browser hides the reason; an invalid API key is the most common cause)"
+    : ""
+  throw new AIProviderError(`${provider} request failed: ${message}${hint}`, undefined, provider)
+}
+
+function abortError(): DOMException {
+  return new DOMException("The request was stopped.", "AbortError")
+}
+
+export function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === "AbortError"
+}
+
+/** A stream that goes quiet for this long is treated as dead. */
+const STREAM_IDLE_TIMEOUT_MS = 90_000
+
+async function readWithIdleTimeout<T>(reader: ReadableStreamDefaultReader<T>) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const idle = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("The provider stopped sending data")), STREAM_IDLE_TIMEOUT_MS)
+  })
+  try {
+    return await Promise.race([reader.read(), idle])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Iterate `data:` payloads of a server-sent-events body. */
@@ -499,22 +557,80 @@ async function* readSSE(response: Response): AsyncGenerator<string> {
   if (!reader) throw new Error("No response body reader available")
   const decoder = new TextDecoder()
   let buffer = ""
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ""
-    for (const line of lines) {
-      if (line.startsWith("data:")) yield line.slice(5).trimStart()
+  try {
+    while (true) {
+      const { done, value } = await readWithIdleTimeout(reader)
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() || ""
+      for (const line of lines) {
+        if (line.startsWith("data:")) yield line.slice(5).trimStart()
+      }
     }
+    if (buffer.startsWith("data:")) yield buffer.slice(5).trimStart()
+  } finally {
+    // Reached early on [DONE], an error or an abort: release the connection.
+    reader.cancel().catch(() => {})
   }
-  if (buffer.startsWith("data:")) yield buffer.slice(5).trimStart()
 }
 
 /** Some open reasoning models inline their chain of thought; strip it from answers. */
 function stripThinking(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>\s*/gi, "").trim()
+}
+
+/**
+ * Streaming counterpart of stripThinking. Tags can be split across chunks
+ * ("<thi" + "nk>"), so a possible tag prefix is held back until it resolves.
+ */
+export class ThinkTagFilter {
+  private buffer = ""
+  private inside = false
+  private skipSpace = false
+
+  push(chunk: string): string {
+    this.buffer += chunk
+    let out = ""
+    while (this.buffer) {
+      const tag = this.inside ? "</think>" : "<think>"
+      const at = this.buffer.toLowerCase().indexOf(tag)
+      if (at !== -1) {
+        if (!this.inside) out += this.visible(this.buffer.slice(0, at))
+        this.buffer = this.buffer.slice(at + tag.length)
+        this.skipSpace = this.inside
+        this.inside = !this.inside
+        continue
+      }
+      const held = ThinkTagFilter.partialTagLength(this.buffer, tag)
+      if (!this.inside) out += this.visible(this.buffer.slice(0, this.buffer.length - held))
+      this.buffer = held ? this.buffer.slice(-held) : ""
+      break
+    }
+    return out
+  }
+
+  /** Text still held back when the stream ends (an unclosed thought is dropped). */
+  flush(): string {
+    const rest = this.inside ? "" : this.visible(this.buffer)
+    this.buffer = ""
+    return rest
+  }
+
+  /** Drops the blank lines models put between their thoughts and the answer. */
+  private visible(text: string): string {
+    if (!this.skipSpace) return text
+    const trimmed = text.trimStart()
+    if (trimmed) this.skipSpace = false
+    return trimmed
+  }
+
+  private static partialTagLength(text: string, tag: string): number {
+    for (let n = Math.min(tag.length - 1, text.length); n > 0; n--) {
+      if (tag.startsWith(text.slice(-n).toLowerCase())) return n
+    }
+    return 0
+  }
 }
 
 // ============================================================================
@@ -574,12 +690,61 @@ export function generateLexicalEmbedding(text: string, dimension: number = DEFAU
 }
 
 // ============================================================================
+// MESSAGE CONTENT PER PROTOCOL
+// ============================================================================
+
+function systemText(messages: ChatMessage[]): string {
+  return messages.filter((m) => m.role === "system").map((m) => messageText(m.content)).join("\n\n")
+}
+
+function toOpenAIContent(content: ChatMessage["content"]) {
+  if (typeof content === "string") return content
+  return content.map((part) =>
+    part.type === "text"
+      ? { type: "text", text: part.text }
+      : { type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.dataBase64}` } },
+  )
+}
+
+function toAnthropicContent(content: ChatMessage["content"]) {
+  if (typeof content === "string") return content
+  return content.map((part) =>
+    part.type === "text"
+      ? { type: "text", text: part.text }
+      : { type: "image", source: { type: "base64", media_type: part.mimeType, data: part.dataBase64 } },
+  )
+}
+
+function toGeminiParts(content: ChatMessage["content"]) {
+  if (typeof content === "string") return [{ text: content }]
+  return content.map((part) =>
+    part.type === "text" ? { text: part.text } : { inlineData: { mimeType: part.mimeType, data: part.dataBase64 } },
+  )
+}
+
+interface GeminiResponse {
+  candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> }; finishReason?: string }>
+  promptFeedback?: { blockReason?: string }
+}
+
+function geminiAnswerText(result: GeminiResponse): string {
+  return (result?.candidates?.[0]?.content?.parts || [])
+    .filter((p) => p.text && !p.thought)
+    .map((p) => p.text)
+    .join("")
+}
+
+// ============================================================================
 // CLIENT
 // ============================================================================
 
 export class AIClient {
   private config: AIConfig
   private spec: ProviderSpec
+  /** Second client that only embeds, when a separate embedding provider is configured. */
+  private embedder: AIClient | null = null
+  private forcedEmbeddingModel?: string
+  private lexicalOnly = false
 
   constructor(config: AIConfig) {
     const spec = PROVIDER_SPECS[config.provider]
@@ -596,6 +761,20 @@ export class AIClient {
       apiKey: (config.apiKey || "").trim(),
       model: AIClient.normalizeModelAlias(config.provider, config.model),
       baseUrl: normalizedBaseUrl?.trim() || undefined,
+    }
+
+    const embedding = config.embedding
+    if (embedding?.provider === "local") {
+      this.lexicalOnly = true
+    } else if (embedding) {
+      const sameProvider = embedding.provider === config.provider
+      this.embedder = new AIClient({
+        provider: embedding.provider,
+        apiKey: embedding.apiKey?.trim() || (sameProvider ? config.apiKey : ""),
+        model: "",
+        baseUrl: embedding.baseUrl || (sameProvider ? config.baseUrl : undefined),
+      })
+      this.embedder.forcedEmbeddingModel = embedding.model?.trim() || undefined
     }
   }
 
@@ -629,6 +808,7 @@ export class AIClient {
     const defaultEmbeddingModel = PROVIDER_DEFAULT_EMBEDDING_MODELS[provider]
 
     if (purpose === "embedding") {
+      if (this.forcedEmbeddingModel) return this.forcedEmbeddingModel
       // The dropdown only offers chat models, so the configured model is used for
       // embeddings only when it actually is one.
       if (configuredModel && this.isEmbeddingModel(configuredModel)) return configuredModel
@@ -645,11 +825,14 @@ export class AIClient {
 
   /** True when this provider's vectors come from a real embeddings API. */
   get usesRemoteEmbeddings(): boolean {
+    if (this.lexicalOnly) return false
+    if (this.embedder) return this.embedder.usesRemoteEmbeddings
     return this.spec.embeddings && !!PROVIDER_DEFAULT_EMBEDDING_MODELS[this.config.provider]
   }
 
   /** Identifies the vector space; documents embedded under a different id must be re-embedded. */
   get embeddingSpaceId(): string {
+    if (this.embedder) return this.embedder.embeddingSpaceId
     return this.usesRemoteEmbeddings
       ? `${this.config.provider}:${this.getModelForPurpose("embedding")}`
       : `local-lexical:${DEFAULT_EMBEDDING_DIMENSION}`
@@ -676,6 +859,7 @@ export class AIClient {
     texts: string[],
     onProgress?: (progress: { completed: number; total: number; textPreview: string }) => void,
   ): Promise<number[][]> {
+    if (this.embedder) return this.embedder.generateEmbeddings(texts, onProgress)
     const results: number[][] = new Array(texts.length)
     const pending: number[] = []
     const space = this.embeddingSpaceId
@@ -814,8 +998,9 @@ export class AIClient {
 
   /**
    * Stream tokens through `onChunk`. Falls back to a single non-streaming call
-   * when the stream fails *before* any token arrived; a failure mid-stream is
-   * reported through `onError` (retrying would duplicate text already shown).
+   * when the stream fails (or stays empty) *before* any token arrived; a failure
+   * mid-stream is reported through `onError` (retrying would duplicate text
+   * already shown). Inline <think> blocks are removed on the way.
    */
   async generateTextStream(
     messages: ChatMessage[],
@@ -825,11 +1010,13 @@ export class AIClient {
     options: GenerateOptions = {},
   ): Promise<void> {
     let emitted = false
-    const emit = (chunk: string) => {
+    const deliver = (chunk: string) => {
       if (!chunk) return
       emitted = true
       onChunk(chunk)
     }
+    const filter = new ThinkTagFilter()
+    const emit = (chunk: string) => deliver(filter.push(chunk))
     try {
       if (!Array.isArray(messages) || messages.length === 0) throw new Error("Invalid messages array")
       switch (this.spec.protocol) {
@@ -839,22 +1026,28 @@ export class AIClient {
         case "openai":
           await this.openAIStream(messages, options, emit)
           break
-        default:
-          emit(await this.generateText(messages, options))
+        case "gemini":
+          await this.geminiStream(messages, options, emit)
+          break
+        case "huggingface":
+          await this.huggingFaceStream(messages, options, emit)
+          break
       }
+      deliver(filter.flush())
+      if (!emitted) throw new Error("The stream ended without any text")
       onComplete?.()
     } catch (error) {
-      if (!emitted) {
+      if (!emitted && !options.signal?.aborted) {
         logger.warn(`Streaming failed for ${this.config.provider}, retrying without streaming:`, error)
         try {
-          emit(await this.generateText(messages, options))
+          deliver(await this.generateText(messages, options))
           onComplete?.()
           return
         } catch (fallbackError) {
           error = fallbackError
         }
       }
-      const err = error instanceof Error ? error : new Error(String(error))
+      const err = options.signal?.aborted ? abortError() : error instanceof Error ? error : new Error(String(error))
       if (onError) onError(err)
       else throw err
     }
@@ -877,7 +1070,7 @@ export class AIClient {
     const maxTokens = options.maxTokens ?? (reasoning ? 8192 : 2048)
     const body: Record<string, unknown> = {
       model,
-      messages,
+      messages: messages.map((m) => ({ role: m.role, content: toOpenAIContent(m.content) })),
       [this.spec.tokenParam || "max_tokens"]: maxTokens,
       stream,
     }
@@ -893,7 +1086,7 @@ export class AIClient {
       method: "POST",
       headers: this.openAIHeaders(),
       body: JSON.stringify(this.openAIBody(messages, options, false)),
-    })
+    }, options.signal)
     const result = await response.json()
     const choice = result?.choices?.[0]
     const content = choice?.message?.content
@@ -916,27 +1109,18 @@ export class AIClient {
       method: "POST",
       headers: this.openAIHeaders(),
       body: JSON.stringify(this.openAIBody(messages, options, true)),
-    })
-    let inThink = false
+    }, options.signal)
     for await (const data of readSSE(response)) {
       if (data === "[DONE]") return
-      let parsed: { choices?: Array<{ delta?: { content?: string } }>; error?: { message?: string } }
+      let parsed: { choices?: Array<{ delta?: { content?: string | Array<{ text?: string }> } }>; error?: { message?: string } }
       try {
         parsed = JSON.parse(data)
       } catch {
         continue
       }
       if (parsed.error) throw new Error(parsed.error.message || "Stream error")
-      let content = parsed.choices?.[0]?.delta?.content || ""
-      // Hide inline <think> blocks some open models emit.
-      if (content.includes("<think>")) inThink = true
-      if (inThink) {
-        const end = content.indexOf("</think>")
-        if (end === -1) continue
-        inThink = false
-        content = content.slice(end + "</think>".length)
-      }
-      emit(content)
+      const content = parsed.choices?.[0]?.delta?.content
+      emit(Array.isArray(content) ? content.map((p) => p?.text || "").join("") : content || "")
     }
   }
 
@@ -944,12 +1128,12 @@ export class AIClient {
 
   private anthropicRequest(messages: ChatMessage[], options: GenerateOptions, stream: boolean) {
     const model = this.getModelForPurpose("text")
-    const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n")
+    const system = systemText(messages)
     const body: Record<string, unknown> = {
       model,
       // Thinking is on by default for the 5-series and counts against max_tokens.
       max_tokens: options.maxTokens ?? 16000,
-      messages: messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: m.content })),
+      messages: messages.filter((m) => m.role !== "system").map((m) => ({ role: m.role, content: toAnthropicContent(m.content) })),
       stream,
     }
     if (system) body.system = system
@@ -974,7 +1158,7 @@ export class AIClient {
 
   private async anthropicText(messages: ChatMessage[], options: GenerateOptions): Promise<string> {
     const { url, headers, body } = this.anthropicRequest(messages, options, false)
-    const response = await fetchWithRetry("anthropic", url, { method: "POST", headers, body: JSON.stringify(body) })
+    const response = await fetchWithRetry("anthropic", url, { method: "POST", headers, body: JSON.stringify(body) }, options.signal)
     const result = await response.json()
     // Content can start with thinking/fallback blocks; only text blocks are the answer.
     const text = (result.content || [])
@@ -993,7 +1177,7 @@ export class AIClient {
 
   private async anthropicStream(messages: ChatMessage[], options: GenerateOptions, emit: (chunk: string) => void) {
     const { url, headers, body } = this.anthropicRequest(messages, options, true)
-    const response = await fetchWithRetry("anthropic", url, { method: "POST", headers, body: JSON.stringify(body) })
+    const response = await fetchWithRetry("anthropic", url, { method: "POST", headers, body: JSON.stringify(body) }, options.signal)
     for await (const data of readSSE(response)) {
       let event: {
         type?: string
@@ -1016,7 +1200,7 @@ export class AIClient {
 
   // ---- Gemini / Vertex ---------------------------------------------------------------
 
-  private geminiUrl(model: string): { url: string; headers: Record<string, string> } {
+  private geminiUrl(model: string, method: "generateContent" | "streamGenerateContent?alt=sse"): { url: string; headers: Record<string, string> } {
     if (this.config.provider === "vertex") {
       // Full Mode baseUrl: https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT/locations/REGION
       // (Express Mode uses global https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent
@@ -1028,24 +1212,22 @@ export class AIClient {
       }
       const base = this.baseUrl.replace(/\/publishers\/.*$/, "")
       return {
-        url: `${base}/publishers/google/models/${model}:generateContent`,
+        url: `${base}/publishers/google/models/${model}:${method}`,
         headers: { Authorization: `Bearer ${this.config.apiKey}`, "Content-Type": "application/json" },
       }
     }
     return {
-      url: `${this.baseUrl}/models/${model.replace(/^models\//, "")}:generateContent`,
+      url: `${this.baseUrl}/models/${model.replace(/^models\//, "")}:${method}`,
       headers: { "x-goog-api-key": this.config.apiKey, "Content-Type": "application/json" },
     }
   }
 
-  private async geminiText(messages: ChatMessage[], options: GenerateOptions): Promise<string> {
-    const model = this.getModelForPurpose("text")
-    const { url, headers } = this.geminiUrl(model)
-    const system = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n\n")
+  private geminiBody(model: string, messages: ChatMessage[], options: GenerateOptions): Record<string, unknown> {
+    const system = systemText(messages)
     const body: Record<string, unknown> = {
       contents: messages
         .filter((m) => m.role !== "system")
-        .map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: [{ text: m.content }] })),
+        .map((m) => ({ role: m.role === "assistant" ? "model" : "user", parts: toGeminiParts(m.content) })),
       generationConfig: {
         maxOutputTokens: options.maxTokens ?? 8192,
       },
@@ -1055,14 +1237,42 @@ export class AIClient {
       (body.generationConfig as Record<string, unknown>).temperature = options.temperature ?? 0.1
     }
     if (system) body.systemInstruction = { parts: [{ text: system }] }
+    return body
+  }
 
-    const response = await fetchWithRetry(this.config.provider, url, { method: "POST", headers, body: JSON.stringify(body) })
-    const result = await response.json()
+  private async geminiStream(messages: ChatMessage[], options: GenerateOptions, emit: (chunk: string) => void) {
+    const model = this.getModelForPurpose("text")
+    const { url, headers } = this.geminiUrl(model, "streamGenerateContent?alt=sse")
+    const response = await fetchWithRetry(
+      this.config.provider,
+      url,
+      { method: "POST", headers, body: JSON.stringify(this.geminiBody(model, messages, options)) },
+      options.signal,
+    )
+    for await (const data of readSSE(response)) {
+      let parsed: GeminiResponse & { error?: { message?: string } }
+      try {
+        parsed = JSON.parse(data)
+      } catch {
+        continue
+      }
+      if (parsed.error) throw new Error(parsed.error.message || "Gemini stream error")
+      emit(geminiAnswerText(parsed))
+    }
+  }
+
+  private async geminiText(messages: ChatMessage[], options: GenerateOptions): Promise<string> {
+    const model = this.getModelForPurpose("text")
+    const { url, headers } = this.geminiUrl(model, "generateContent")
+    const response = await fetchWithRetry(
+      this.config.provider,
+      url,
+      { method: "POST", headers, body: JSON.stringify(this.geminiBody(model, messages, options)) },
+      options.signal,
+    )
+    const result: GeminiResponse = await response.json()
     const candidate = result?.candidates?.[0]
-    const text = (candidate?.content?.parts || [])
-      .filter((p: { text?: string; thought?: boolean }) => p.text && !p.thought)
-      .map((p: { text: string }) => p.text)
-      .join("")
+    const text = geminiAnswerText(result)
     if (!text.trim()) {
       const reason = candidate?.finishReason || result?.promptFeedback?.blockReason || "unknown"
       throw new AIProviderError(`${this.config.provider} returned no text (finish reason: ${reason})`, undefined, this.config.provider)
@@ -1072,18 +1282,48 @@ export class AIClient {
 
   // ---- Hugging Face (server proxy) ---------------------------------------------------------------
 
-  private async huggingFaceText(messages: ChatMessage[], options: GenerateOptions): Promise<string> {
-    const response = await fetchWithRetry("huggingface", "/api/huggingface/text", {
+  private huggingFaceRequest(messages: ChatMessage[], options: GenerateOptions, stream: boolean): RequestInit {
+    return {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        messages,
+        messages: messages.map((m) => ({ role: m.role, content: toOpenAIContent(m.content) })),
         model: this.getModelForPurpose("text"),
         temperature: options.temperature ?? 0.1,
         maxTokens: options.maxTokens ?? 2048,
         apiKey: this.config.apiKey || undefined,
+        ...(stream && { stream: true }),
       }),
-    })
+    }
+  }
+
+  private async huggingFaceStream(messages: ChatMessage[], options: GenerateOptions, emit: (chunk: string) => void) {
+    const response = await fetchWithRetry(
+      "huggingface",
+      "/api/huggingface/text",
+      this.huggingFaceRequest(messages, options, true),
+      options.signal,
+    )
+    for await (const data of readSSE(response)) {
+      if (data === "[DONE]") return
+      let parsed: { delta?: string; error?: string }
+      try {
+        parsed = JSON.parse(data)
+      } catch {
+        continue
+      }
+      if (parsed.error) throw new Error(parsed.error)
+      emit(parsed.delta || "")
+    }
+  }
+
+  private async huggingFaceText(messages: ChatMessage[], options: GenerateOptions): Promise<string> {
+    const response = await fetchWithRetry(
+      "huggingface",
+      "/api/huggingface/text",
+      this.huggingFaceRequest(messages, options, false),
+      options.signal,
+    )
     const result = await response.json()
     if (typeof result?.text !== "string" || !result.text.trim()) {
       throw new AIProviderError("huggingface returned an empty response", undefined, "huggingface")
@@ -1122,4 +1362,9 @@ export class AIClient {
     if (magA === 0 || magB === 0) return 0
     return dot / (Math.sqrt(magA) * Math.sqrt(magB))
   }
+}
+
+/** True when the provider can embed text; otherwise documents use the in-browser keyword index. */
+export function supportsEmbeddings(provider: AIProvider): boolean {
+  return PROVIDER_SPECS[provider]?.embeddings ?? false
 }

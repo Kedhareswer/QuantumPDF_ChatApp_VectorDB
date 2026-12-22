@@ -62,7 +62,7 @@ export interface SharedSessionPayload {
 }
 
 /**
- * Encodes a session transcript for `?session=` preview links, enforcing message
+ * Encodes a session transcript for `#session=` preview links, enforcing message
  * count and encoded payload size caps.
  */
 export function encodeSharedSession(payload: SharedSessionPayload): string {
@@ -85,12 +85,27 @@ export function encodeSharedSession(payload: SharedSessionPayload): string {
   return encoded
 }
 
+/**
+ * The transcript travels in the URL *fragment*: browsers never send it to the
+ * server, so shared chats stay out of access logs, analytics and referrers, and
+ * long ones don't hit the server's URL length limit.
+ */
+export function buildShareUrl(origin: string, payload: SharedSessionPayload): string {
+  return `${origin}/#session=${encodeSharedSession(payload)}`
+}
+
+/** Payload of a share link, or null when the URL is not one. `?session=` is the older form. */
+export function readSharedParam(location: { hash: string; search: string }): string | null {
+  const fromHash = new URLSearchParams(location.hash.replace(/^#/, "")).get("session")
+  return fromHash ?? new URLSearchParams(location.search).get("session")
+}
+
 export type ParseSharedSessionResult =
   | { ok: true; messages: Message[] }
   | { ok: false; error: string }
 
 /**
- * Validates and decodes an inbound `?session=` parameter safely without
+ * Validates and decodes an inbound `#session=` payload safely without
  * mutating prototypes, crashing on invalid timestamps, or allowing unbounded loads.
  */
 export function parseSharedSession(encoded: string, createId: () => string): ParseSharedSessionResult {

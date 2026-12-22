@@ -7,7 +7,7 @@
  * during `next build` page-data collection — only at request time — and a native
  * load failure degrades gracefully to the PDF.js fallback below.
  */
-import { buildChunks, joinPages, type TextChunk } from "./advanced-chunking"
+import { buildChunks, joinPages, type ChunkSizeOptions, type TextChunk } from "./advanced-chunking"
 import { logger } from "./logger"
 import type { ExtractedImage } from "@/types/multimodal-types"
 
@@ -19,6 +19,7 @@ export interface PdfExtractionOptions {
   maxPreviewPages?: number
   fileName?: string
   documentId?: string
+  chunkSize?: ChunkSizeOptions
 }
 
 export interface PdfExtraction {
@@ -100,7 +101,7 @@ export async function extractPdf(
       : { text: (result.text ?? "").trim(), pageStarts: [] as number[] }
 
     if (text.trim()) {
-      const { advancedChunks, chunks, chunkPages, chunkPageEnds } = buildChunks(text, options.fileName, documentId, pageStarts)
+      const { advancedChunks, chunks, chunkPages, chunkPageEnds } = buildChunks(text, options.fileName, documentId, pageStarts, { size: options.chunkSize })
       const ocrUsed =
         !!options.enableOCR &&
         result.pages.some((page) => page.textItems.some((item) => typeof item.confidence === "number"))
@@ -154,7 +155,7 @@ export async function extractPdf(
   // Fallback engine: serverless-safe text extraction via unpdf.
   const { pageTexts, pages } = await extractTextFallback(buffer)
   const { text, pageStarts } = joinPages(pageTexts)
-  const { advancedChunks, chunks, chunkPages, chunkPageEnds } = buildChunks(text, options.fileName, documentId, pageStarts)
+  const { advancedChunks, chunks, chunkPages, chunkPageEnds } = buildChunks(text, options.fileName, documentId, pageStarts, { size: options.chunkSize })
   return {
     text: text.trim(),
     chunks,

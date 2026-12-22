@@ -1,5 +1,8 @@
 import { createVectorDatabase, VectorDatabase } from "@/lib/vector-database";
 import type { VectorDBConfig } from "@/lib/vector-database-types";
+import { guardRoute } from "@/lib/route-guard";
+import { assertPublicUrl, mustBlockPrivateNetwork } from "@/lib/private-network";
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 
 // This file handles server-side vector database operations
@@ -19,35 +22,14 @@ function isVectorDBConfig(config: unknown): config is VectorDBConfig {
 }
 
 /**
- * Generate a hash key from config for caching
+ * Cache key for a connection. Hashes the whole config: a partial or weak hash
+ * could hand one user's database client to another.
  */
-function getConfigHash(config: unknown): string {
-  const safeConfig = isRecord(config) ? config : {};
-  const provider = typeof safeConfig.provider === "string" ? safeConfig.provider : "unknown";
-  const apiKey = typeof safeConfig.apiKey === "string" ? safeConfig.apiKey : "";
-  const environment = typeof safeConfig.environment === "string" ? safeConfig.environment : undefined;
-  const indexName = typeof safeConfig.indexName === "string" ? safeConfig.indexName : undefined;
-  const url = typeof safeConfig.url === "string" ? safeConfig.url : undefined;
-  const collection = typeof safeConfig.collection === "string" ? safeConfig.collection : undefined;
-  const dimension = typeof safeConfig.dimension === "number" ? safeConfig.dimension : undefined;
-
-  const key = JSON.stringify({
-    provider,
-    apiKey: apiKey.slice(-8), // Only use last 8 chars of API key for privacy
-    environment,
-    indexName,
-    url,
-    collection,
-    dimension,
-  });
-  // Simple hash function
-  let hash = 0;
-  for (let i = 0; i < key.length; i++) {
-    const char = key.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return `vdb_${provider}_${Math.abs(hash).toString(16)}`;
+function getConfigHash(config: VectorDBConfig): string {
+  const { provider, apiKey, environment, indexName, url, collection, dimension } = config;
+  return createHash("sha256")
+    .update(JSON.stringify([provider, apiKey, environment, indexName, url, collection, dimension]))
+    .digest("hex");
 }
 
 /**
@@ -83,7 +65,12 @@ async function getVectorDB(config: VectorDBConfig): Promise<VectorDatabase> {
   return vectorDB;
 }
 
+export const runtime = "nodejs";
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
+  const blocked = guardRoute(request, { name: "vector-db", perMinute: 240 });
+  if (blocked) return NextResponse.json({ error: blocked.error }, { status: blocked.status });
   try {
     const body = await request.json();
     const { action, config, data } = body;
@@ -95,6 +82,10 @@ export async function POST(request: NextRequest) {
       );
     }
     
+    if (config.provider === "weaviate" && mustBlockPrivateNetwork()) {
+      await assertPublicUrl(config.url || "localhost:8080");
+    }
+
     // Get cached or create new vector database instance
     const vectorDB = await getVectorDB(config);
     

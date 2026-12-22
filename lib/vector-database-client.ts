@@ -15,6 +15,29 @@ export interface VectorChunkHit {
   score: number;
 }
 
+/** Hosts cap request bodies (Vercel: 4.5 MB); stay well under with JSON overhead. */
+const MAX_BATCH_BYTES = 3 * 1024 * 1024;
+
+/** Split documents so that each request stays below the body limit. */
+export function batchBySize(documents: VectorDocument[], maxBytes = MAX_BATCH_BYTES): VectorDocument[][] {
+  const batches: VectorDocument[][] = [];
+  let current: VectorDocument[] = [];
+  let bytes = 0;
+  for (const doc of documents) {
+    // A JSON float is at most ~23 characters; text at most 3 UTF-8 bytes per unit.
+    const size = doc.embedding.length * 23 + doc.content.length * 3 + 500;
+    if (current.length > 0 && bytes + size > maxBytes) {
+      batches.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(doc);
+    bytes += size;
+  }
+  if (current.length > 0) batches.push(current);
+  return batches;
+}
+
 /**
  * Client-side vector database implementation that uses API routes
  * to communicate with the server-side vector database.
@@ -49,7 +72,7 @@ export class VectorDatabaseClient {
   async addDocuments(documents: VectorDocument[]): Promise<void> {
     if (!this.isRemote || documents.length === 0) return;
     if (!this.isInitialized) await this.initialize();
-    await this.callAPI("addDocuments", { documents });
+    for (const batch of batchBySize(documents)) await this.callAPI("addDocuments", { documents: batch });
   }
 
   async search(query: string, embedding: number[], options: SearchOptions): Promise<SearchResult[]> {

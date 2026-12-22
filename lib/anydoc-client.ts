@@ -22,6 +22,7 @@
 import {
   assessExtractionQuality,
   buildChunks,
+  type ChunkSizeOptions,
   type ExtractionQuality,
   type TextChunk,
 } from "./advanced-chunking"
@@ -56,6 +57,7 @@ export interface DocumentExtraction {
 export interface DocumentExtractionOptions {
   fileName: string
   documentId?: string
+  chunkSize?: ChunkSizeOptions
 }
 
 // ponytail: one flat guard against a pathological document (a million-row
@@ -248,7 +250,7 @@ export async function extractDocument(
     options.fileName,
     options.documentId,
     undefined,
-    { sections: true },
+    { sections: true, size: options.chunkSize },
   )
 
   return {

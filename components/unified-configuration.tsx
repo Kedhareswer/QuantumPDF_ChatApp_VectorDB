@@ -4,6 +4,8 @@ import {
     ConfigurationTestingSkeleton,
     VectorDatabaseLoadingSkeleton
 } from "@/components/skeleton-loaders"
+import { EmbeddingSettings } from "@/components/embedding-settings"
+import { PipelineSettings } from "@/components/pipeline-settings"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -17,7 +19,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { AIConfig } from "@/lib/ai-client"
 import { useAppStore } from "@/lib/store"
 import type { VectorDBConfig } from "@/lib/vector-database-types"
-import { AlertTriangle, Check, Cpu, Database, ExternalLink, Eye, EyeOff, Info, Loader2, X, Zap } from "lucide-react"
+import { AlertTriangle, Check, Cpu, Database, ExternalLink, Eye, EyeOff, Info, Loader2, Workflow, X, Zap } from "lucide-react"
 import { useState } from "react"
 
 // Updated: December 2026 — checked against each provider's official model and
@@ -621,7 +623,7 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
       </div>
 
       <Tabs defaultValue="ai" className="space-y-4">
-        <TabsList className="grid w-full grid-cols-2 gap-2 p-1 bg-white border-2 border-black rounded-lg">
+        <TabsList className="grid h-auto w-full grid-cols-3 gap-2 p-1 bg-white border-2 border-black rounded-lg">
           <TabsTrigger 
             value="ai"
             className="data-[state=active]:bg-black data-[state=active]:text-white data-[state=active]:font-medium 
@@ -629,7 +631,7 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                        transition-colors duration-200 rounded-md flex items-center justify-center py-2 px-1 whitespace-nowrap"
           >
             <Zap className="w-4 h-4 mr-1" />
-            <span className="text-sm truncate">AI Provider</span>
+            <span className="text-sm truncate">AI</span>
           </TabsTrigger>
           <TabsTrigger 
             value="vectordb"
@@ -638,9 +640,22 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                        transition-colors duration-200 rounded-md flex items-center justify-center py-2 px-1 whitespace-nowrap"
           >
             <Database className="w-4 h-4 mr-1" />
-            <span className="text-sm truncate">Vector DB</span>
+            <span className="text-sm truncate">Storage</span>
+          </TabsTrigger>
+          <TabsTrigger 
+            value="pipeline"
+            className="data-[state=active]:bg-black data-[state=active]:text-white data-[state=active]:font-medium 
+                       bg-white text-black border border-black hover:bg-black hover:text-white 
+                       transition-colors duration-200 rounded-md flex items-center justify-center py-2 px-1 whitespace-nowrap"
+          >
+            <Workflow className="w-4 h-4 mr-1" />
+            <span className="text-sm truncate">Pipeline</span>
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="pipeline">
+          <PipelineSettings />
+        </TabsContent>
 
         {/* AI Provider Configuration */}
         <TabsContent value="ai">
@@ -736,13 +751,13 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                 </Alert>
 
                 {/* Embedding Warning */}
-                {AI_PROVIDERS[aiConfig.provider as keyof typeof AI_PROVIDERS] && !AI_PROVIDERS[aiConfig.provider as keyof typeof AI_PROVIDERS].supportsEmbeddings && (
+                {!aiConfig.embedding && AI_PROVIDERS[aiConfig.provider as keyof typeof AI_PROVIDERS] && !AI_PROVIDERS[aiConfig.provider as keyof typeof AI_PROVIDERS].supportsEmbeddings && (
                   <Alert variant="destructive">
                     <AlertTriangle className="h-4 w-4" />
                     <AlertDescription>
                       <strong>Note:</strong> This provider has no embeddings API, so documents are indexed with local
                       keyword (lexical) embeddings. Exact terms match well; synonyms and paraphrases match poorly.
-                      For semantic search, use a provider with embeddings (e.g. OpenAI, Google AI, Mistral).
+                      For search by meaning, choose a separate embedding provider below.
                     </AlertDescription>
                   </Alert>
                 )}
@@ -808,14 +823,17 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                   </Select>
                 </div>
 
+                <EmbeddingSettings />
+
                 {/* Advanced Settings */}
                 <div className="space-y-4 border-t pt-4">
                   <h4 className="text-sm font-medium">Advanced Settings</h4>
 
                   <div className="space-y-2">
-                    <Label className="text-sm">Temperature: {aiConfig.temperature ?? 0.7}</Label>
+                    <Label className="text-sm">Temperature: {aiConfig.temperature ?? 0.1}</Label>
                     <Slider
-                      value={[aiConfig.temperature ?? 0.7]}
+                      aria-label="Temperature"
+                      value={[aiConfig.temperature ?? 0.1]}
                       onValueChange={([value]) => setAIConfig({ ...aiConfig, temperature: value })}
                       max={2}
                       min={0}
@@ -824,16 +842,40 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                     />
                   </div>
 
+                  <p className="text-xs text-gray-600">
+                    {aiConfig.provider === "anthropic"
+                      ? "Claude models no longer accept a temperature, so this has no effect here."
+                      : "Low values stay close to your documents. Reasoning models ignore it."}
+                  </p>
+
                   <div className="space-y-2">
-                    <Label className="text-sm">Max Tokens: {aiConfig.maxTokens ?? 1000}</Label>
-                    <Slider
-                      value={[aiConfig.maxTokens ?? 1000]}
-                      onValueChange={([value]) => setAIConfig({ ...aiConfig, maxTokens: value })}
-                      max={4000}
-                      min={100}
-                      step={100}
-                      className="w-full"
-                    />
+                    <div className="flex items-center justify-between gap-3">
+                      <Label htmlFor="max-tokens-auto" className="text-sm">
+                        Longest answer: {aiConfig.maxTokens ? `${aiConfig.maxTokens.toLocaleString()} tokens` : "automatic"}
+                      </Label>
+                      <Switch
+                        id="max-tokens-auto"
+                        aria-label="Automatic answer length"
+                        checked={aiConfig.maxTokens === undefined}
+                        onCheckedChange={(auto) => setAIConfig({ ...aiConfig, maxTokens: auto ? undefined : 4000 })}
+                      />
+                    </div>
+                    {aiConfig.maxTokens !== undefined && (
+                      <>
+                        <Slider
+                          aria-label="Longest answer in tokens"
+                          value={[aiConfig.maxTokens]}
+                          onValueChange={([value]) => setAIConfig({ ...aiConfig, maxTokens: value })}
+                          max={16000}
+                          min={500}
+                          step={500}
+                          className="w-full"
+                        />
+                        <p className="text-xs text-gray-600">
+                          Reasoning models spend part of this on thinking. Low limits can cut an answer off.
+                        </p>
+                      </>
+                    )}
                   </div>
                 </div>
 

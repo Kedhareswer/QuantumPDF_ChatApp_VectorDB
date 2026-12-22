@@ -22,11 +22,11 @@ import { OnboardingTour } from "@/components/onboarding-tour"
 import { SystemStatus } from "@/components/system-status"
 import { UnifiedConfiguration, type TestConnectionResult } from "@/components/unified-configuration"
 import { UnifiedPDFProcessor } from "@/components/unified-pdf-processor"
-import { AIClient, type AIConfig } from "@/lib/ai-client"
+import { AIClient, isAbortError, type AIConfig } from "@/lib/ai-client"
 import { prefetchAnydoc } from "@/lib/anydoc-client"
-import { RAGEngine, type EnhancedQueryResponse } from "@/lib/rag-engine"
+import { RAGEngine, type PipelinePhase } from "@/lib/rag-engine"
 import { SessionPersistence, createIndexedDBStore } from "@/lib/session-persistence"
-import { parseSharedSession } from "@/lib/session-share"
+import { parseSharedSession, readSharedParam } from "@/lib/session-share"
 import { useAppStore, type Document } from "@/lib/store"
 import type { VectorDBConfig, VectorDocument } from "@/lib/vector-database-types"
 import { VectorDatabaseClient } from "@/lib/vector-database-client"
@@ -95,7 +95,7 @@ export default function QuantumPDFChatbot() {
     removeError,
     updateMessage,
     restoreSession,
-    fastMode,
+    pipeline,
     rememberSession,
   } = useAppStore()
 
@@ -128,6 +128,9 @@ export default function QuantumPDFChatbot() {
   })
 
   // Check if chat is ready (RAG mode requires docs; direct chat mode only needs a ready provider).
+  const abortRef = useRef<AbortController | null>(null)
+  const handleStop = useCallback(() => abortRef.current?.abort(), [])
+
   const isChatReady = modelStatus === "ready" && documents.length > 0
 
   const syncReembeddedDocuments = useCallback(async () => {
@@ -169,16 +172,16 @@ export default function QuantumPDFChatbot() {
   }, [ragEngine, vectorDB])
 
   // Restore the previous session once, before anything is saved over it.
-  // Also checks for a shared ?session= transcript preview link (base64url UTF-8).
+  // Also checks for a shared #session= transcript preview link (base64url UTF-8).
   useEffect(() => {
     let cancelled = false
     ;(async () => {
       const params = new URLSearchParams(window.location.search)
-      const sharedParam = params.get("session")
+      const sharedParam = readSharedParam(window.location)
       if (sharedParam !== null) {
         const parsed = parseSharedSession(sharedParam, createId)
         params.delete("session")
-        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`
+        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`
         window.history.replaceState({}, "", cleanUrl)
 
         if (parsed.ok) {
@@ -202,7 +205,7 @@ export default function QuantumPDFChatbot() {
             message: parsed.error,
           })
         }
-        // Invalid/corrupt/oversized ?session= falls through to normal IndexedDB restore.
+        // Invalid/corrupt/oversized links fall through to normal IndexedDB restore.
       }
 
       // Read once at mount: the persisted preference is already hydrated.
@@ -234,10 +237,12 @@ export default function QuantumPDFChatbot() {
   }, [addError, persistence, ragEngine, restoreSession])
 
   // Save the chat history (debounced; streaming updates a message many times).
-  // Never overwrite saved IndexedDB history with a shared ?session= preview transcript.
+  // Never overwrite saved IndexedDB history with a shared preview transcript.
   useEffect(() => {
     if (!sessionRestored || !rememberSession || isSharedPreview) return
-    const timer = setTimeout(() => void persistence.saveMessages(messages), 500)
+    // An answer still being written is not history yet.
+    const finished = messages.filter((m) => !m.metadata?.streaming)
+    const timer = setTimeout(() => void persistence.saveMessages(finished), 500)
     return () => clearTimeout(timer)
   }, [isSharedPreview, messages, persistence, rememberSession, sessionRestored])
 
@@ -250,6 +255,9 @@ export default function QuantumPDFChatbot() {
       ragEngine.getDocuments().forEach((doc) => void persistence.saveDocument(doc))
     }
   }, [persistence, ragEngine, rememberSession, sessionRestored])
+
+  // Compared by value: the settings panel recreates this object on every edit.
+  const embeddingKey = aiConfig.embedding ? JSON.stringify(aiConfig.embedding) : ""
 
   // Initialize RAG engine only when connection-defining fields change so dragging
   // temperature/maxTokens sliders never triggers live API calls.
@@ -271,6 +279,7 @@ export default function QuantumPDFChatbot() {
             apiKey: aiConfig.apiKey,
             model: aiConfig.model,
             baseUrl: aiConfig.baseUrl,
+            embedding: embeddingKey ? JSON.parse(embeddingKey) : undefined,
           })
           if (cancelled) return
           if (reembeddedDocuments > 0) {
@@ -298,7 +307,7 @@ export default function QuantumPDFChatbot() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [addError, aiConfig.apiKey, aiConfig.baseUrl, aiConfig.model, aiConfig.provider, ragEngine, setModelStatus, syncReembeddedDocuments])
+  }, [addError, aiConfig.apiKey, aiConfig.baseUrl, aiConfig.model, aiConfig.provider, embeddingKey, ragEngine, setModelStatus, syncReembeddedDocuments])
 
   useEffect(() => {
     // Initialize the (memoized) vector database client whenever it is recreated.
@@ -335,133 +344,123 @@ export default function QuantumPDFChatbot() {
       timestamp: new Date(),
     }
 
+    // Taken before the question is added: earlier turns only, finished ones only.
+    const recentHistory = messages
+      .filter((msg) => !msg.metadata?.streaming)
+      .slice(-10)
+      .map((msg) => ({ role: msg.role, content: msg.content }))
+
     addMessage(userMessage)
     setIsProcessing(true)
+
+    const controller = new AbortController()
+    abortRef.current = controller
+    const assistantId = createId()
+    const startTime = nowMs()
+    let shown = ""
+    let phase: PipelinePhase = options?.useContext === false ? "draft" : "guardrails_in"
+
+    addMessage({
+      id: assistantId,
+      role: "assistant",
+      content: "",
+      timestamp: new Date(),
+      metadata: { streaming: { phase } },
+    })
+
+    // Models emit tokens far faster than the page can usefully re-render Markdown.
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const paint = () => {
+      timer = null
+      updateMessage(assistantId, { content: shown, metadata: { streaming: { phase } } })
+    }
+    const schedulePaint = () => {
+      timer ??= setTimeout(paint, 60)
+    }
+    const stopPainting = () => {
+      if (timer) clearTimeout(timer)
+      timer = null
+    }
 
     try {
       // Determine complexity based on question characteristics
       const detectedComplexity = options?.complexityLevel || detectQuestionComplexity(content)
       const showThinking = options?.showThinking || detectedComplexity === 'complex'
-
-      logger.debug(`Processing query with complexity: ${detectedComplexity}, thinking: ${showThinking}`)
-
-      let responseAnswer = ""
-      let responseSources: string[] = []
-      let responseMeta: Partial<EnhancedQueryResponse> = {}
-      const startTime = nowMs()
+      const generation = { temperature: aiConfig.temperature, maxTokens: aiConfig.maxTokens }
 
       if (options?.useContext === false) {
-        const client = new AIClient(aiConfig)
-        const assistantId = createId()
-        // Track content locally to avoid stale closure issue with messages array
-        let accumulatedContent = ""
-        addMessage({
-          id: assistantId,
-          role: "assistant",
-          content: "",
-          timestamp: new Date(),
+        await new AIClient(aiConfig).generateTextStream(
+          [...recentHistory, { role: "user" as const, content }],
+          (token) => {
+            shown += token
+            schedulePaint()
+          },
+          undefined,
+          undefined,
+          { ...generation, signal: controller.signal },
+        )
+        stopPainting()
+        updateMessage(assistantId, {
+          content: shown,
+          metadata: { responseTime: Math.round(nowMs() - startTime) },
         })
-        await client.generateTextStream([
-          { role: "user", content }
-        ], (token) => {
-          accumulatedContent += token
-          updateMessage(assistantId, { content: accumulatedContent })
-        }, () => {
-          updateMessage(assistantId, {
-            metadata: { responseTime: Math.round(nowMs() - startTime) },
-          })
-        }, (streamError) => {
-          updateMessage(assistantId, {
-            content: accumulatedContent || "I'm sorry, I encountered an error while generating a response.",
-          })
-          addError({ type: "error", title: "Chat Error", message: streamError.message })
-        })
-        return // early since streaming handled
-      } else {
-        // Get recent conversation history (last 10 messages for context)
-        const recentHistory = messages
-          .slice(-10)
-          .map(msg => ({
-            role: msg.role,
-            content: msg.content
-          }))
-
-        // Build filters if documentIds provided
-        const filters = options?.documentIds && options.documentIds.length > 0
-          ? { documentIds: options.documentIds }
-          : undefined
-
-        const response = await ragEngine.query(content, {
-          showThinking,
-          complexityLevel: detectedComplexity,
-          tokenBudget: 4000,
-          conversationHistory: recentHistory,
-          filters,
-          fastMode,
-        })
-        responseAnswer = response.answer
-        responseSources = response.sources
-        responseMeta = response
+        return
       }
 
-      const elapsedMs = Math.round(nowMs() - startTime)
-
-      const assistantMessage = {
-        id: createId(),
-        role: "assistant" as const,
-        content: responseAnswer,
-        timestamp: new Date(),
-        sources: responseSources,
-        metadata: {
-          responseTime: elapsedMs,
-          ...(responseMeta.relevanceScore !== undefined ? {relevanceScore: responseMeta.relevanceScore} : {}),
-          ...(responseMeta.retrievedChunks ? {retrievedChunks: responseMeta.retrievedChunks} : {}), // Pass full chunks array
-          ...(responseMeta.qualityMetrics ? {qualityMetrics: responseMeta.qualityMetrics} : {}),
-          ...(responseMeta.tokenUsage ? {tokenUsage: responseMeta.tokenUsage} : {}),
-          ...(responseMeta.reasoning ? {reasoning: responseMeta.reasoning} : {}),
-          ...(responseMeta.queryAnalysis ? { queryAnalysis: responseMeta.queryAnalysis } : {}),
-          ...(responseMeta.groundednessScore !== undefined ? { groundednessScore: responseMeta.groundednessScore } : {}),
-          ...(responseMeta.hallucinationDetected !== undefined ? { hallucinationDetected: responseMeta.hallucinationDetected } : {}),
-          ...(responseMeta.verifiedClaims ? { verifiedClaims: responseMeta.verifiedClaims } : {}),
-          ...(responseMeta.warnings?.length ? { warnings: responseMeta.warnings } : {}),
+      const response = await ragEngine.query(content, {
+        showThinking,
+        complexityLevel: detectedComplexity,
+        conversationHistory: recentHistory,
+        filters: options?.documentIds?.length ? { documentIds: options.documentIds } : undefined,
+        settings: pipeline,
+        generation,
+        signal: controller.signal,
+        onEvent: (event) => {
+          if (event.type === "phase") phase = event.phase
+          else if (event.type === "token") shown += event.delta
+          else shown = event.content
+          schedulePaint()
         },
-      }
-
-      addMessage(assistantMessage)
-
-      // Show quality metrics as info if they're particularly good or bad
-      const rating = responseMeta.qualityMetrics?.finalRating
-      if (rating !== undefined && rating >= 85) {
-        addError({
-          type: "success",
-          title: "High Quality Response",
-          message: `Response quality: ${rating.toFixed(1)}% - Enhanced analysis completed`,
-        })
-      } else if (rating !== undefined && rating < 60) {
-        addError({
-          type: "warning",
-          title: "Response Quality Notice",
-          message: `Response quality: ${rating.toFixed(1)}% - Consider rephrasing your question for better results`,
-        })
-      }
-
-    } catch (error) {
-      console.error("Error sending message:", error)
-
-      const errorMessage = {
-        id: createId(),
-        role: "assistant" as const,
-        content: "I'm sorry, I encountered an error while processing your request. Please try again.",
-        timestamp: new Date(),
-      }
-
-      addMessage(errorMessage)
-      addError({
-        type: "error",
-        title: "Chat Error",
-        message: error instanceof Error ? error.message : "Unknown error",
       })
+      stopPainting()
+
+      updateMessage(assistantId, {
+        content: response.answer,
+        sources: response.sources,
+        metadata: {
+          responseTime: Math.round(nowMs() - startTime),
+          relevanceScore: response.relevanceScore,
+          retrievedChunks: response.retrievedChunks,
+          qualityMetrics: response.qualityMetrics,
+          tokenUsage: response.tokenUsage,
+          ...(response.reasoning && { reasoning: response.reasoning }),
+          ...(response.queryAnalysis && { queryAnalysis: response.queryAnalysis }),
+          ...(response.groundednessScore !== undefined && { groundednessScore: response.groundednessScore }),
+          ...(response.hallucinationDetected !== undefined && { hallucinationDetected: response.hallucinationDetected }),
+          ...(response.verifiedClaims && { verifiedClaims: response.verifiedClaims }),
+          ...(response.warnings?.length && { warnings: response.warnings }),
+        },
+      })
+    } catch (error) {
+      stopPainting()
+      if (controller.signal.aborted || isAbortError(error)) {
+        updateMessage(assistantId, {
+          content: shown || "Stopped before an answer was written.",
+          metadata: { stopped: true, responseTime: Math.round(nowMs() - startTime) },
+        })
+        return
+      }
+      console.error("Error sending message:", error)
+      const message = error instanceof Error ? error.message : "Unknown error"
+      updateMessage(assistantId, {
+        // Keep whatever already arrived; say plainly that it is incomplete.
+        content: shown ? `${shown}\n\n_The answer was cut off: ${message}_` : `I couldn't answer that: ${message}`,
+        metadata: { responseTime: Math.round(nowMs() - startTime) },
+      })
+      addError({ type: "error", title: "Chat Error", message })
     } finally {
+      stopPainting()
+      if (abortRef.current === controller) abortRef.current = null
       setIsProcessing(false)
     }
   }
@@ -849,6 +848,7 @@ export default function QuantumPDFChatbot() {
             <ChatInterface
               messages={messages}
               onSendMessage={handleSendMessage}
+                onStop={handleStop}
               onAddMessage={addMessage}
               onClearChat={handleClearChat}
               onNewSession={handleNewSession}

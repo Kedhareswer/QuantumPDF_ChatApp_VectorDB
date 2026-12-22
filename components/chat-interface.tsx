@@ -2,7 +2,7 @@
 
 import { logger } from "@/lib/logger"
 import type React from "react"
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useRef, useState } from "react"
 import ReactMarkdown from 'react-markdown'
 import { CITE_HREF_PREFIX, linkCitations } from '@/lib/citation-format'
 import remarkGfm from 'remark-gfm'
@@ -16,7 +16,7 @@ import { ChunkVisualization } from "@/components/chunk-visualization"
 import { DocumentFilter } from "@/components/document-filter"
 import { QueryHistory } from "@/components/query-history"
 import { QuickActions } from "@/components/quick-actions"
-import { EnhancedChatProcessingSkeleton } from "@/components/skeleton-loaders"
+import { AnswerProgress } from "@/components/answer-progress"
 import { ThinkingBubble } from "@/components/thinking-bubble"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -46,6 +46,7 @@ import {
     ShieldAlert,
     ShieldCheck,
     Sparkles,
+    Square,
     Target,
     Zap,
 } from "lucide-react"
@@ -76,6 +77,8 @@ interface ChatInterfaceProps {
     useContext?: boolean,
     documentIds?: string[]
   }) => void
+  /** Stop the answer that is being written. */
+  onStop?: () => void
   onAddMessage?: (message: Message) => void
   onClearChat: () => void
   onNewSession: () => void
@@ -116,7 +119,7 @@ const SETUP_STEPS = [
 ]
 
 // Component to parse and render message content with thinking sections
-function MessageContent({ content, onCite }: { content: string; onCite?: (index: number) => void }) {
+const MessageContent = memo(function MessageContent({ content, onCite }: { content: string; onCite?: (index: number) => void }) {
   const [expandedThinking, setExpandedThinking] = useState<{[key: string]: boolean}>({})
 
   // Parse content to extract thinking sections
@@ -347,13 +350,14 @@ function MessageContent({ content, onCite }: { content: string; onCite?: (index:
       })}
     </div>
   )
-}
+}, (prev, next) => prev.content === next.content)
 
 // Local Stepper function removed - using imported Stepper component instead
 
 export function ChatInterface({ 
   messages, 
   onSendMessage, 
+  onStop,
   onAddMessage,
   onClearChat, 
   onNewSession, 
@@ -380,6 +384,7 @@ export function ChatInterface({
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
+  const lastMessageCount = useRef(0)
   const { toast } = useToast()
   const EMBEDDING_FUN_LINES = [
     "Hold up... chef is aligning vectors just right.",
@@ -389,7 +394,8 @@ export function ChatInterface({
     "One more stir and these chunks become searchable."
   ]
 
-  const { documents: storeDocuments, fastMode, setFastMode } = useAppStore()
+  const { documents: storeDocuments, pipeline, setPipeline } = useAppStore()
+  const fastMode = pipeline.fastMode
   
   // Get documents for filter
   const filterDocuments = (storeDocuments || []).map(doc => ({
@@ -414,7 +420,14 @@ export function ChatInterface({
   }
 
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" })
+    const end = messagesEndRef.current
+    const viewport = scrollAreaRef.current?.querySelector("[data-radix-scroll-area-viewport]")
+    const isNew = lastMessageCount.current !== messages.length
+    lastMessageCount.current = messages.length
+    // While an answer is growing, follow it only if the reader is already at the
+    // bottom; never pull them back from something further up.
+    if (!isNew && viewport && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight > 160) return
+    end?.scrollIntoView({ behavior: isNew ? "smooth" : "auto", block: "end" })
   }, [messages])
 
   useEffect(() => {
@@ -639,7 +652,7 @@ ${diagnostics.documents.length === 0
   const handleSubmitStreaming = async (e: React.FormEvent) => {
     e.preventDefault()
     const text = (input || "").trim()
-    if (!text) return
+    if (!text || isProcessing || inputDisabled) return
     // Docs-only: delegate to parent and reset input
     setInput("")
     onSendMessage(text, {
@@ -773,7 +786,7 @@ ${diagnostics.documents.length === 0
                     <span className={`text-xs font-medium ${fastMode ? 'text-green-600' : 'text-gray-500'}`}>
                       {fastMode ? 'ON' : 'OFF'}
                     </span>
-                    <Switch id="fast-mode" checked={fastMode} onCheckedChange={setFastMode} />
+                    <Switch id="fast-mode" checked={fastMode} onCheckedChange={(on) => setPipeline({ fastMode: on })} />
                   </div>
                 </div>
 
@@ -1042,6 +1055,12 @@ ${diagnostics.documents.length === 0
                           responseTime={message.metadata.responseTime}
                         />
                       )}
+                    {message.metadata?.streaming && (
+                      <AnswerProgress phase={message.metadata.streaming.phase} hasDraft={message.content.length > 0} />
+                    )}
+                    {message.metadata?.stopped && (
+                      <p className="text-xs text-gray-600">You stopped this answer, so it may be incomplete and was not checked.</p>
+                    )}
                     <div className="flex justify-between items-start gap-4 min-w-0">
                       <div className="flex-1 min-w-0">
                           <MessageContent
@@ -1127,8 +1146,6 @@ ${diagnostics.documents.length === 0
                 </div>
               ))}
 
-              {isProcessing && <EnhancedChatProcessingSkeleton phase="retrieving" />}
-
               <div ref={messagesEndRef} />
       </div>
       )}
@@ -1171,24 +1188,32 @@ ${diagnostics.documents.length === 0
                       ? "Ask anything about your documents…"
                       : "Ask anything (direct chat, no document context)…"
                 }
-                disabled={inputDisabled || isProcessing}
+                disabled={inputDisabled}
                 aria-label="Message"
                 className="flex-1 min-w-0 min-h-10 max-h-40 [field-sizing:content] resize-none border-0 shadow-none rounded-none bg-transparent px-0 py-2 text-sm md:text-[15px] leading-6 focus-visible:ring-0 focus-visible:ring-offset-0 disabled:cursor-not-allowed"
                 rows={1}
               />
+              {isProcessing && onStop ? (
+              <Button
+                type="button"
+                onClick={onStop}
+                className="shrink-0 h-10 w-10 sm:w-auto sm:px-4 rounded-none border-2 border-black bg-white text-black hover:bg-black hover:text-white gap-2"
+                aria-label="Stop answering"
+              >
+                <Square className="w-3.5 h-3.5 fill-current" />
+                <span className="hidden sm:inline text-xs font-bold uppercase tracking-wider">Stop</span>
+              </Button>
+              ) : (
               <Button
                 type="submit"
-                disabled={(inputDisabled || isProcessing) || !input.trim()}
+                disabled={inputDisabled || !input.trim()}
                 className="shrink-0 h-10 w-10 sm:w-auto sm:px-4 rounded-none border-2 border-black bg-black text-white hover:bg-white hover:text-black disabled:bg-gray-200 disabled:border-gray-200 disabled:text-gray-400 disabled:opacity-100 gap-2"
                 aria-label="Send message"
               >
-                {isProcessing ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-4 h-4" />
-                )}
+                <Send className="w-4 h-4" />
                 <span className="hidden sm:inline text-xs font-bold uppercase tracking-wider">Send</span>
               </Button>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-3 mt-2 font-mono text-[11px] text-gray-500">
@@ -1197,7 +1222,7 @@ ${diagnostics.documents.length === 0
                 <kbd className="px-1 border border-gray-300">Shift</kbd>+<kbd className="px-1 border border-gray-300">Enter</kbd> new line
               </span>
               <a
-                href="https://github.com/Kedhareswer/QuantumPDF_ChatApp"
+                href="https://github.com/Kedhareswer/QuantumPDF_ChatApp_VectorDB"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="ml-auto hover:text-black underline-offset-2 hover:underline"

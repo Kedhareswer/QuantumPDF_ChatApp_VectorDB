@@ -1,12 +1,26 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { extractPdf } from "@/lib/liteparse-client"
 import { logger } from "@/lib/logger"
+import { sanitizePipelineSettings } from "@/lib/pipeline-settings"
+import { guardRoute } from "@/lib/route-guard"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
 
+function readChunkSize(raw: FormDataEntryValue | null): { maxChunkSize?: unknown; overlap?: unknown } | null {
+  if (typeof raw !== "string") return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return typeof parsed === "object" && parsed !== null ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 export async function POST(request: NextRequest) {
   const startTime = Date.now()
+  const blocked = guardRoute(request, { name: "pdf-extract", perMinute: 20 })
+  if (blocked) return NextResponse.json({ success: false, error: blocked.error }, { status: blocked.status })
   try {
     const formData = await request.formData()
     // Accept "file" (new) or "pdf" (legacy) field names.
@@ -28,8 +42,18 @@ export async function POST(request: NextRequest) {
     const enableOCR = formData.get("enableOCR") === "true"
     const bytes = new Uint8Array(await file.arrayBuffer())
 
+    // Clamped to the same limits as the settings panel.
+    const size = readChunkSize(formData.get("chunkSize"))
+    const { ocrLanguage, chunkSize, chunkOverlap } = sanitizePipelineSettings({
+      ocrLanguage: formData.get("ocrLanguage") ?? undefined,
+      chunkSize: size?.maxChunkSize,
+      chunkOverlap: size?.overlap,
+    })
+
     const extraction = await extractPdf(bytes, {
       enableOCR,
+      ocrLanguage,
+      chunkSize: { maxChunkSize: chunkSize, overlap: chunkOverlap },
       fileName: file.name,
       capturePreviews: true,
     })
