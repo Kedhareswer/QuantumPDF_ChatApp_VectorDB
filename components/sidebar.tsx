@@ -97,16 +97,16 @@ export function Sidebar({ documents, setup, count }: { documents: ReactNode; set
           </nav>
         )}
 
-        <Tabs value={panel} onValueChange={setActiveTab} className={collapsed ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
-          <div className="overflow-y-auto py-4 pl-4 pr-1.5 [scrollbar-gutter:stable]">
+        <Tabs value={panel} onValueChange={setActiveTab} className={collapsed ? "hidden" : "@container flex min-h-0 flex-1 flex-col"}>
+          <div className="p-4">
             <TabsList aria-label="Panels">
               <TabsTrigger value="documents" data-tour="tab-documents" className="relative"><FileText aria-hidden="true" /> Documents{count > 0 && <span className="absolute right-2 font-mono text-xs tabular-nums">{count}</span>}</TabsTrigger>
               <TabsTrigger value="settings" data-tour="tab-settings"><Settings aria-hidden="true" /> Setup</TabsTrigger>
             </TabsList>
           </div>
-          {/* A stable scrollbar lane, also around the tabs above so both line up: opening a section never narrows the fields. */}
-          <TabsContent value="documents" className="relative min-h-0 flex-1 overflow-y-auto pl-4 pr-1.5 pb-8 pt-1 [scrollbar-gutter:stable]">{documents}</TabsContent>
-          <TabsContent value="settings" className="relative min-h-0 flex-1 overflow-y-auto pl-4 pr-1.5 pb-8 pt-1 [scrollbar-gutter:stable]">{setup}</TabsContent>
+          {/* Sized from the panel, not from what the scrollbar leaves: fields keep their width whether one shows or not. */}
+          <TabsContent value="documents" className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-8 pl-4 pt-1"><div className="w-[calc(100cqw-2rem)]">{documents}</div></TabsContent>
+          <TabsContent value="settings" className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden pb-8 pl-4 pt-1"><div className="w-[calc(100cqw-2rem)]">{setup}</div></TabsContent>
         </Tabs>
       </div>
     </>

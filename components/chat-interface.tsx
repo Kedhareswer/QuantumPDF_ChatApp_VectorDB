@@ -48,13 +48,16 @@ export function ChatInterface({ input, setInput, inputRef, restoring, queue, onA
 
   return (
     <>
+      <div className="@container flex min-h-0 flex-1 flex-col">
       <div
         ref={scroller}
         role="region"
         aria-label="Conversation"
         tabIndex={0}
-        className="relative min-h-0 flex-1 overflow-y-auto focus-visible:-outline-offset-4"
+        className="relative min-h-0 flex-1 overflow-y-auto overflow-x-hidden focus-visible:-outline-offset-4"
       >
+        {/* As wide as the area with its scrollbar, so answers line up with the question box below. */}
+        <div className="w-[100cqw]">
         <div className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
           {messages.length > 0 ? (
             <div className="space-y-8">
@@ -64,6 +67,8 @@ export function ChatInterface({ input, setInput, inputRef, restoring, queue, onA
             !restoring && <StartGuide queue={queue} onConnect={onConnect} onPickFiles={onPickFiles} onSample={onSample} onAsk={ask} />
           )}
         </div>
+        </div>
+      </div>
       </div>
       <p role="status" className="sr-only">
         {last?.metadata?.streaming ? PHASE_TEXT[last.metadata.streaming.phase] : last?.role === "assistant" ? "The answer is ready." : ""}
