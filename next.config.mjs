@@ -1,3 +1,24 @@
+/**
+ * What the page may load. Documents are untrusted and answers render Markdown, so
+ * pictures from other sites are refused: loading one could carry document text out.
+ * connect-src stays open to https because people enter their own provider addresses,
+ * and to localhost for local model servers. jsDelivr serves the optional in-browser
+ * picture model (public/clip-worker.js).
+ */
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://cdn.jsdelivr.net https://va.vercel-scripts.com${process.env.NODE_ENV === 'development' ? " 'unsafe-eval'" : ''}`,
+  "worker-src 'self' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:* ws://localhost:*",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ')
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
@@ -20,9 +41,6 @@ const nextConfig = {
       }),
   // Turbopack config (Next.js 16 default)
   turbopack: {},
-  experimental: {
-    // Enable experimental features if needed
-  },
   // Configure page extensions
   pageExtensions: ['tsx', 'ts', 'jsx', 'js'],
   // Simplified webpack config - only essential polyfills
@@ -51,6 +69,7 @@ const nextConfig = {
           { key: 'X-Content-Type-Options', value: 'nosniff' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'X-Frame-Options', value: 'DENY' },
+          { key: 'Content-Security-Policy', value: contentSecurityPolicy },
         ],
       },
     ];

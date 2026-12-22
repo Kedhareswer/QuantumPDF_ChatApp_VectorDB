@@ -1,5 +1,5 @@
 import { ClientLayout } from "@/components/client-layout"
-import { FAQSchema, OrganizationSchema, StructuredData } from "@/components/seo/structured-data"
+import { StructuredData } from "@/components/seo/structured-data"
 import { Analytics } from '@vercel/analytics/next'
 import 'katex/dist/katex.min.css'
 import type { Metadata, Viewport } from 'next'
@@ -11,7 +11,6 @@ const inter = Inter({ subsets: ["latin"] })
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
   colorScheme: 'light',
   themeColor: [
     { media: '(prefers-color-scheme: light)', color: '#ffffff' },
@@ -19,20 +18,17 @@ export const viewport: Viewport = {
   ],
 }
 
+const TITLE = 'QuantumPDF: ask your documents, see the page behind every answer'
+const DESCRIPTION =
+  'Ask questions about your PDF, Word, slide, spreadsheet, EPUB and picture files. Every answer cites the page it came from. Bring your own AI provider key.'
+
 export const metadata: Metadata = {
-  metadataBase: new URL('https://quantumpdf-chatapp.vercel.app'),
+  metadataBase: new URL('https://quantum-pdf.vercel.app'),
   title: {
-    default: 'QuantumPDF ChatApp - AI-Powered PDF Analysis & Document Intelligence',
-    template: '%s | QuantumPDF ChatApp'
+    default: TITLE,
+    template: '%s | QuantumPDF'
   },
-  description: 'Chat with your documents using AI. Ask questions, get instant answers with citations. Supports PDFs, Word docs, Excel files. Free document analysis tool with GPT-4, Claude, and 19+ AI models.',
-  keywords: [
-    'chat with PDF', 'PDF chatbot', 'AI document analysis', 'document Q&A', 'PDF to text AI',
-    'analyze PDF with AI', 'document intelligence', 'AI document assistant', 'PDF summarizer',
-    'document conversation', 'chat with documents', 'PDF question answer', 'AI PDF reader',
-    'document analysis tool', 'PDF AI chat', 'intelligent document processing', 'document insights',
-    'conversational AI documents', 'RAG document analysis', 'AI-powered PDF', 'document search AI'
-  ],
+  description: DESCRIPTION,
   authors: [{ name: 'Kedhareswer', url: 'https://github.com/Kedhareswer' }],
   creator: 'Kedhareswer',
   publisher: 'QuantumPDF',
@@ -59,26 +55,17 @@ export const metadata: Metadata = {
   },
   openGraph: {
     type: 'website',
-    siteName: 'QuantumPDF ChatApp',
-    title: 'QuantumPDF ChatApp - AI-Powered PDF Analysis & Document Intelligence',
-    description: 'Chat with your documents using AI. Ask questions and get instant answers with citations. Free tool supporting PDFs, Word docs, Excel files with GPT-4, Claude, and 19+ AI models.',
-    url: 'https://quantumpdf-chatapp.vercel.app',
-    images: [],
+    siteName: 'QuantumPDF',
+    title: TITLE,
+    description: DESCRIPTION,
+    url: 'https://quantum-pdf.vercel.app',
     locale: 'en_US',
-    countryName: 'United States',
   },
-  twitter: {
-    card: 'summary',
-    title: 'QuantumPDF ChatApp - AI-Powered PDF Analysis',
-    description: 'Chat with your documents using AI. Ask questions, get answers with citations. Free document analysis with GPT-4, Claude, and 19+ AI models.',
-    site: '@quantumpdf',
-    creator: '@kedhareswer',
-  },
+  twitter: { card: 'summary', title: TITLE, description: DESCRIPTION },
   alternates: {
-    canonical: 'https://quantumpdf-chatapp.vercel.app',
+    canonical: 'https://quantum-pdf.vercel.app',
   },
   category: 'technology',
-  classification: 'AI Document Processing Tools',
 }
 
 export default function RootLayout({
@@ -90,11 +77,6 @@ export default function RootLayout({
     <html lang="en">
       <head>
         <StructuredData />
-        <OrganizationSchema />
-        <FAQSchema />
-        <link rel="canonical" href="https://quantumpdf-chatapp.vercel.app" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         {/* PWA Meta Tags */}
         {/* app/manifest.ts is served at /manifest.webmanifest — /manifest.json 404s. */}
         <link rel="manifest" href="/manifest.webmanifest" />

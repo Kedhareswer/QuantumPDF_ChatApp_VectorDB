@@ -116,6 +116,7 @@ describe("answering with pictures", () => {
       isInitialized: true,
       aiClient: {
         embeddingSpaceId: "s", lexicalOnly: false, generateText,
+        cosineSimilarity: (a: number[], b: number[]) => a.reduce((sum, x, i) => sum + x * b[i], 0),
         generateEmbedding: async () => [1, 0], generateEmbeddings: async (texts: string[]) => texts.map(() => [1, 0]),
       },
     })

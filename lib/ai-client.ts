@@ -124,7 +124,7 @@ const PROVIDER_SPECS: Record<AIProvider, ProviderSpec> = {
   // here because they require input_type + base64_int8/base64_binary (HTTP 400 on float).
   perplexity: { protocol: "openai", baseUrl: "https://api.perplexity.ai/orchestrator/v1", embeddings: false },
   xai: { protocol: "openai", baseUrl: "https://api.x.ai/v1", embeddings: false },
-  // Hidden from default UI dropdown until live chat-completions CORS preflight is verified.
+  // Hidden from the UI: browsers can reach it (CORS checked), but no answer was ever tested with a real key.
   // Alibaba caps text-embedding-v4 at 10 rows/request (qwen3.7-text-embedding at 20 rows/request).
   // Singapore accounts may migrate to https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1.
   alibaba: {
@@ -133,7 +133,7 @@ const PROVIDER_SPECS: Record<AIProvider, ProviderSpec> = {
     embeddings: true,
     embeddingBatchSize: 10,
   },
-  // Hidden from UI: MiniMax browser CORS is unverified; temperature is fixed at 1 and M4 requires adaptive thinking.
+  // Hidden from the UI: browsers can reach it (CORS checked), but no answer was ever tested with a real key; temperature is fixed at 1 and M4 requires adaptive thinking.
   minimax: { protocol: "openai", baseUrl: "https://api.minimax.io/v1", embeddings: false, tokenParam: "max_completion_tokens" },
   fireworks: { protocol: "openai", baseUrl: "https://api.fireworks.ai/inference/v1", embeddings: true },
   cerebras: { protocol: "openai", baseUrl: "https://api.cerebras.ai/v1", embeddings: false, tokenParam: "max_completion_tokens" },

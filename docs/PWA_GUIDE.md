@@ -483,7 +483,7 @@ export default function manifest(): MetadataRoute.Manifest {
 import type { Metadata, Viewport } from 'next'
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://quantumpdf-chatapp.vercel.app'),
+  metadataBase: new URL('https://quantum-pdf.vercel.app'),
   title: {
     default: 'QuantumPDF ChatApp - AI-Powered PDF Analysis & Document Intelligence',
     template: '%s | QuantumPDF ChatApp'

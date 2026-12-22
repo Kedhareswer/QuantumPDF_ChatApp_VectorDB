@@ -1,5 +1,5 @@
 # robots.txt for QuantumPDF ChatApp
-# https://quantumpdf-chatapp.vercel.app/robots.txt
+# https://quantum-pdf.vercel.app/robots.txt
 
 # Default rule for all bots - allow public content only
 User-agent: *
@@ -243,11 +243,11 @@ Allow: /browserconfig.xml
 Allow: /.well-known/
 
 # Sitemap locations
-Sitemap: https://quantumpdf-chatapp.vercel.app/sitemap.xml
-Sitemap: https://quantumpdf-chatapp.vercel.app/sitemap-index.xml
+Sitemap: https://quantum-pdf.vercel.app/sitemap.xml
+Sitemap: https://quantum-pdf.vercel.app/sitemap-index.xml
 
 # Host declaration
-Host: https://quantumpdf-chatapp.vercel.app
+Host: https://quantum-pdf.vercel.app
 
 # Clean-param directive for search engines
 Clean-param: utm_source&utm_medium&utm_campaign&utm_term&utm_content

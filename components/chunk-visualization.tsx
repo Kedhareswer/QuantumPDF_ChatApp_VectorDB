@@ -25,12 +25,11 @@ interface RetrievedChunk {
 interface ChunkVisualizationProps {
   /** Shown in this order; chunk i is citation number i + 1 in the answer. */
   chunks: RetrievedChunk[]
-  onViewPage?: (documentId: string, page: number) => void
   /** Set when a citation chip is clicked; nonce re-triggers a repeat click. */
   focus?: { index: number; nonce: number }
 }
 
-export function ChunkVisualization({ chunks, onViewPage, focus }: ChunkVisualizationProps) {
+export function ChunkVisualization({ chunks, focus }: ChunkVisualizationProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [expandedChunks, setExpandedChunks] = useState<Set<number>>(new Set())
   const [highlighted, setHighlighted] = useState<number | null>(null)
@@ -195,16 +194,6 @@ export function ChunkVisualization({ chunks, onViewPage, focus }: ChunkVisualiza
                               </>
                             )}
                           </Button>
-                          {chunk.documentId && chunk.page && onViewPage && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              onClick={() => onViewPage(chunk.documentId!, chunk.page!)}
-                              className="h-7 px-2 text-xs"
-                            >
-                              View Page
-                            </Button>
-                          )}
                         </div>
                       </CardContent>
                     </Card>

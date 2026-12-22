@@ -1,7 +1,7 @@
 import { MetadataRoute } from 'next'
  
 export default function sitemap(): MetadataRoute.Sitemap {
-  const baseUrl = 'https://quantumpdf-chatapp.vercel.app'
+  const baseUrl = 'https://quantum-pdf.vercel.app'
   const currentDate = new Date().toISOString()
   
   // Only include routes that actually exist in the app

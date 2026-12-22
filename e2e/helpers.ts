@@ -71,3 +71,27 @@ export async function seedSavedSettings(page: Page): Promise<void> {
     )
   })
 }
+
+/** Minimal valid PDF with one text line per page. */
+export function buildPdf(pages: string[]): Buffer {
+  const objs: string[] = []
+  const pageIds = pages.map((_, i) => 4 + i * 2)
+  objs.push("<< /Type /Catalog /Pages 2 0 R >>")
+  objs.push(`<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pages.length} /MediaBox [0 0 612 200] >>`)
+  objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+  pages.forEach((text, i) => {
+    const stream = `BT /F1 11 Tf 20 150 Td (${text}) Tj ET`
+    objs.push(`<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i] + 1} 0 R >>`)
+    objs.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
+  })
+  let pdf = "%PDF-1.4\n"
+  const offsets: number[] = []
+  objs.forEach((body, i) => {
+    offsets.push(pdf.length)
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`
+  })
+  const xref = pdf.length
+  pdf += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n${offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("")}`
+  pdf += `trailer\n<< /Root 1 0 R /Size ${objs.length + 1} >>\nstartxref\n${xref}\n%%EOF`
+  return Buffer.from(pdf, "latin1")
+}

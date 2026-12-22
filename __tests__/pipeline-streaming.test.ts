@@ -149,6 +149,13 @@ describe("pipeline settings", () => {
     expect(maxAiCalls(sanitizePipelineSettings({ fastMode: true }))).toBe(1)
   })
 
+  it("moves a saved Perplexity address to its replacement, and only the old default", () => {
+    const { migrate } = (useAppStore as unknown as { persist: { getOptions(): { migrate(s: unknown, v: number): { aiConfig: { baseUrl: string } } } } }).persist.getOptions()
+    const moved = (baseUrl: string) => migrate({ aiConfig: { provider: "perplexity", baseUrl } }, 4).aiConfig.baseUrl
+    expect(moved("https://api.perplexity.ai/router/v1/")).toBe("https://api.perplexity.ai/orchestrator/v1")
+    expect(moved("https://proxy.example/v1")).toBe("https://proxy.example/v1")
+  })
+
   it("migrates version 4 storage: unused old defaults go, fast mode stays", () => {
     const persist = (useAppStore as unknown as { persist: { getOptions(): { migrate(s: unknown, v: number): Record<string, never> } } }).persist
     const next = persist.getOptions().migrate(

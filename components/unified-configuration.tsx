@@ -31,7 +31,7 @@ import { useState } from "react"
 // supportsEmbeddings must match PROVIDER_SPECS[...].embeddings in lib/ai-client.ts.
 // Providers without it index documents with the local lexical embedding.
 // Hidden from UI (kept only in lib/ai-client.ts): vertex, alibaba, minimax
-// (see PROVIDER_SPECS comments in lib/ai-client.ts for CORS/auth blockers).
+// (PROVIDER_SPECS in lib/ai-client.ts says why).
 export const AI_PROVIDERS = {
   // Major Providers
   openai: {

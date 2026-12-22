@@ -343,6 +343,12 @@ const MessageContent = memo(function MessageContent({ content, onCite }: { conte
                     </a>
                   ),
                   hr: () => <hr className="my-4 sm:my-6 border-t-2 border-gray-200" />,
+                  // An answer never loads a picture: the address could carry document text to another site.
+                  img: ({ src, alt }) => typeof src === "string" && /^https?:/i.test(src) ? (
+                    <a href={src} className="underline underline-offset-2 break-all" target="_blank" rel="noopener noreferrer">
+                      {alt || "Picture"} (link)
+                    </a>
+                  ) : <>{alt}</>,
                 } as Components}
             >
               {part.content}
@@ -405,14 +411,6 @@ export function ChatInterface({
     id: doc.id,
     name: doc.name
   }))
-
-  const handleViewPage = (documentId: string, page: number) => {
-    const docName = storeDocuments.find(d => d.id === documentId)?.name || 'document'
-    toast({
-      title: "Page preview unavailable",
-      description: `Inline PDF viewer isn't available yet (${docName}, page ${page}).`,
-    })
-  }
 
   const handleSelectQuery = (query: string) => {
     if (inputRef.current) {
@@ -1094,7 +1092,6 @@ ${diagnostics.documents.length === 0
                     {message.metadata?.retrievedChunks && message.metadata.retrievedChunks.length > 0 && (
                       <ChunkVisualization
                         chunks={getNumberedChunks(message)}
-                        onViewPage={handleViewPage}
                         focus={citeFocus?.messageId === message.id ? citeFocus : undefined}
                       />
                     )}

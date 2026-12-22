@@ -16,6 +16,15 @@ const doc = (documentId: string, chunkIndex: number, content: string, embedding:
 
 describe.each(stores)("%s", (_name, configured, config) => {
   it.skipIf(!configured)("stores, searches, filters, overwrites and deletes", { timeout: 60_000 }, async () => {
+    if (config.provider === "pinecone") {
+      // The emulator still expects the previous shape of this one request; the client sends the current one.
+      const created = await fetch(`${process.env.PINECONE_CONTROLLER_HOST}/indexes`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "api-key": "pclocal" },
+        body: JSON.stringify({ name: config.indexName, dimension: 3, metric: "cosine", spec: { serverless: { cloud: "aws", region: "us-east-1" } } }),
+      })
+      expect(created.status).toBe(201)
+    }
     const db = createVectorDatabase(config)
     await db.initialize()
     expect(await db.testConnection()).toBe(true)

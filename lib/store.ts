@@ -405,6 +405,10 @@ export const useAppStore = create<AppState>()(
             const next = { ...(aiConfig as Record<string, unknown>) }
             if (next.temperature === undefined || next.temperature === 0.7) next.temperature = 0.1
             if (next.maxTokens === 1000) delete next.maxTokens
+            // Perplexity replaced this address; the old one was saved as the default.
+            if (next.provider === "perplexity" && String(next.baseUrl).replace(/\/+$/, "") === "https://api.perplexity.ai/router/v1") {
+              next.baseUrl = "https://api.perplexity.ai/orchestrator/v1"
+            }
             state.aiConfig = next
           }
           state.pipeline = sanitizePipelineSettings({ fastMode: state.fastMode === true })
