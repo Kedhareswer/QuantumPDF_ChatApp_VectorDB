@@ -65,7 +65,7 @@ export class DocumentProcessor {
     const startTime = Date.now()
     const ext = extensionOf(file.name)
 
-    onProgress?.({ stage: "Parsing document with anydoc...", progress: 15, method: "anydoc" })
+    onProgress?.({ stage: "Reading the file", progress: 15, method: "anydoc" })
 
     // Read the file once: File.arrayBuffer() re-reads the blob on every call,
     // so a second read would cost another full copy of a 50MB upload.

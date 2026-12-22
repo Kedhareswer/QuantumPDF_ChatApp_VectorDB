@@ -71,10 +71,10 @@ export async function processImageFile(
   options: { ocrLanguage: string; chunkSize: ChunkSizeOptions },
 ): Promise<DocumentProcessingResult> {
   const start = Date.now()
-  onProgress({ stage: "Opening picture...", progress: 20, method: "Picture" })
+  onProgress({ stage: "Opening the picture", progress: 20, method: "Picture" })
   const image = { ...(await readImageFile(file, String(start))), caption: file.name }
 
-  onProgress({ stage: "Reading text in the picture...", progress: 45, method: "OCR" })
+  onProgress({ stage: "Reading text in the picture", progress: 45, method: "OCR" })
   const warnings: string[] = []
   let text = ""
   try {

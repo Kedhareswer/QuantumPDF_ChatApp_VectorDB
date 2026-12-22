@@ -30,8 +30,6 @@ interface Step {
   controls?: React.ReactNode
 }
 
-const HEADING = "font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-gray-500"
-
 /** Number field that commits on blur, so half-typed values never reach the pipeline. */
 function NumberField({
   label,
@@ -69,7 +67,7 @@ function NumberField({
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-        className="h-8 w-24 rounded-none border-black text-right font-mono text-xs"
+        className="h-9 w-24 text-right font-mono text-xs"
       />
     </div>
   )
@@ -229,7 +227,7 @@ export function PipelineSettings() {
                 value={String(pipeline.maxRevisions)}
                 onValueChange={(value) => setPipeline({ maxRevisions: Number(value) as 0 | 1 | 2 })}
               >
-                <SelectTrigger aria-labelledby="max-revisions-label" className="h-8 w-24 rounded-none border-black text-xs">
+                <SelectTrigger aria-labelledby="max-revisions-label" className="h-9 w-24 text-xs">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -272,7 +270,7 @@ export function PipelineSettings() {
 
       {groups.map((group) => (
         <section key={group.title} className="space-y-3">
-          <h3 className={HEADING}>{group.title}</h3>
+          <h3 className="label-mono">{group.title}</h3>
           <ol className="relative">
             {group.steps.map((step, index) => {
               const on = step.toggle ? active[step.toggle] : true
@@ -282,7 +280,7 @@ export function PipelineSettings() {
               return (
                 <li key={step.title} className="relative flex gap-3 pb-5 last:pb-0">
                   {index < group.steps.length - 1 && (
-                    <span aria-hidden="true" className="absolute left-[5px] top-4 bottom-[-4px] w-0.5 bg-black" />
+                    <span aria-hidden="true" className="absolute left-[5px] top-4 -bottom-1 w-0.5 bg-black" />
                   )}
                   <span
                     aria-hidden="true"
@@ -291,9 +289,9 @@ export function PipelineSettings() {
                   <div className="min-w-0 flex-1 space-y-3">
                     <div className="flex items-start justify-between gap-3">
                       <label htmlFor={step.toggle ? id : undefined} className={`min-w-0 space-y-0.5 ${step.toggle && !locked ? "cursor-pointer" : ""}`}>
-                        <span className={`block text-sm font-medium ${on ? "" : "text-gray-500"}`}>
+                        <span className={`block text-sm font-medium ${on ? "" : "text-gray-600"}`}>
                           {step.title}
-                          {step.ai && <span className="ml-1.5 font-mono text-[10px] font-normal text-gray-500">+1 call</span>}
+                          {step.ai && <span className="ml-2 font-mono text-xs font-normal text-gray-600">+1 call</span>}
                         </span>
                         <span className="block text-xs text-gray-600">{step.detail}</span>
                       </label>
@@ -306,7 +304,7 @@ export function PipelineSettings() {
                           className="mt-0.5 shrink-0"
                         />
                       ) : (
-                        <span className="mt-0.5 shrink-0 font-mono text-[10px] uppercase tracking-wider text-gray-500">Always</span>
+                        <span className="mt-0.5 shrink-0 text-xs text-gray-600">Always</span>
                       )}
                     </div>
                     {step.controls && on && <div className="space-y-3 border-l-2 border-gray-300 pl-3">{step.controls}</div>}
@@ -319,8 +317,8 @@ export function PipelineSettings() {
       ))}
 
       <section className="space-y-3">
-        <h3 className={HEADING}>New documents</h3>
-        <p className="text-xs text-gray-600">Used the next time you process a file. Documents already in your library keep their passages.</p>
+        <h3 className="label-mono">New documents</h3>
+        <p className="text-xs text-gray-600">Used for the next file you add. Documents already in your library keep their passages.</p>
         <NumberField
           label="Passage length (characters)"
           value={pipeline.chunkSize}
@@ -338,7 +336,7 @@ export function PipelineSettings() {
         <div className="flex items-center justify-between gap-3">
           <span className="text-xs text-gray-600" id="ocr-language-label">Scan (OCR) language</span>
           <Select value={pipeline.ocrLanguage} onValueChange={(ocrLanguage) => setPipeline({ ocrLanguage })}>
-            <SelectTrigger aria-labelledby="ocr-language-label" className="h-8 w-32 rounded-none border-black text-xs">
+            <SelectTrigger aria-labelledby="ocr-language-label" className="h-9 w-32 text-xs">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -354,7 +352,7 @@ export function PipelineSettings() {
         variant="outline"
         onClick={resetPipeline}
         disabled={isDefault}
-        className="w-full rounded-none border-2 border-black"
+        className="w-full"
       >
         Restore defaults
       </Button>

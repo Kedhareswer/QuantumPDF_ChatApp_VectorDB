@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { AI_PROVIDERS } from "@/components/unified-configuration"
+import { AI_PROVIDERS } from "@/lib/ai-providers"
 import {
   MODEL_MIGRATIONS,
   PROVIDER_DEFAULT_EMBEDDING_MODELS,

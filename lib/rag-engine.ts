@@ -2620,7 +2620,7 @@ ${revisions > 0 ? 'Revised the draft to address the issues found in review.' : p
       retrievedChunks: phase1Result.relevantChunks,
       reasoning: phase2Result ? {
         initialThoughts: phase1Result.initialResponse,
-        criticalReview: phase2Result.critiqueText,
+        criticalReview: this.describeVerification(phase2Result),
         finalRefinement: revisions > 0
           ? "Draft revised to address the fact check"
           : phase2Result.needsRevision

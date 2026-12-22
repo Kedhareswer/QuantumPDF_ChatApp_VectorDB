@@ -75,6 +75,18 @@ export function findCitedChunk(label: string, chunks: CitableChunk[]): number {
 }
 
 /**
+ * While an answer is being written its passages are not known yet. Each marker becomes an
+ * unnumbered chip of the final size, so the text does not re-wrap when the numbers arrive.
+ * A marker that is still being typed stays hidden.
+ */
+export function holdCitations(content: string): string {
+  return content
+    .replace(CITATION_MARKER, `[·](${CITE_HREF_PREFIX}0)`)
+    .replace(/\s*\[[^\]\n]{0,200}$/, "")
+    .replace(/[ \t]+([.,;:!?])/g, "$1")
+}
+
+/**
  * Replace inline `[Filename, p.N]` markers with `[n](#cite-n)` links into
  * `chunks`. A marker that matches no chunk (e.g. an old message saved without
  * its chunks) is left as written so the claim keeps its attribution.

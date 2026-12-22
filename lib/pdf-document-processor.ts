@@ -126,7 +126,7 @@ export class PdfDocumentProcessor {
     const startTime = Date.now()
     const documentId = `${Date.now()}-${file.name}`
 
-    onProgress?.({ stage: "Parsing document with liteparse...", progress: 10, method: "liteparse" })
+    onProgress?.({ stage: "Reading the pages", progress: 10, method: "liteparse" })
 
     const route = await this.extract(file, runOptions ?? {}, onProgress)
     if (!route.success || !route.text) {
@@ -144,7 +144,7 @@ export class PdfDocumentProcessor {
     const previews = meta.previews ?? []
 
     onProgress?.({
-      stage: "Extracting images, tables & equations...",
+      stage: "Finding pictures and tables",
       progress: 55,
       method: "Multimodal Extraction",
     })
@@ -169,7 +169,7 @@ export class PdfDocumentProcessor {
       }
     }
 
-    onProgress?.({ stage: "Finalizing...", progress: 95, method: meta.processingMethod })
+    onProgress?.({ stage: "Finishing", progress: 95, method: meta.processingMethod })
 
     const quality = meta.extractionQuality && meta.extractionQuality !== "none" ? meta.extractionQuality : "low"
 
@@ -206,7 +206,7 @@ export class PdfDocumentProcessor {
       const result = await this.extractViaRoute(file, options)
       if (result !== "too-large") return result
     }
-    onProgress?.({ stage: "Large file: reading it in your browser...", progress: 15, method: "pdf.js" })
+    onProgress?.({ stage: "Large file. Reading it in your browser", progress: 15, method: "pdf.js" })
     return this.extractInBrowser(file, options)
   }
 
@@ -228,7 +228,7 @@ export class PdfDocumentProcessor {
       if (!text.trim()) {
         return {
           success: false,
-          error: `This PDF has no selectable text, and scans over ${MAX_ROUTE_UPLOAD_BYTES / 1024 / 1024} MB can't be sent for OCR. Split it into smaller files and turn on OCR.`,
+          error: `This PDF has no selectable text, and scans over ${MAX_ROUTE_UPLOAD_BYTES / 1024 / 1024} MB can't be sent for OCR. Split it into smaller files and add them again.`,
         }
       }
       const built = buildChunks(text, file.name, undefined, pageStarts, { size: options.chunkSize })
@@ -306,7 +306,7 @@ export class PdfDocumentProcessor {
 
       const pictures = await extractPdfImages(pdf, pdfjs.OPS, documentId, Date.now() + IMAGE_TIME_LIMIT_MS, (page, total) =>
         onProgress?.({
-          stage: "Finding pictures...",
+          stage: "Finding pictures",
           progress: 60 + (page / total) * 10,
           method: "Picture extraction",
           currentPage: page,

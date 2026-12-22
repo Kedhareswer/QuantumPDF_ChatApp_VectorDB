@@ -9,7 +9,7 @@ const STEPS: Array<{ label: string; phases: PipelinePhase[] }> = [
   { label: "Check", phases: ["verify", "revise", "guardrails_out"] },
 ]
 
-const PHASE_TEXT: Record<PipelinePhase, string> = {
+export const PHASE_TEXT: Record<PipelinePhase, string> = {
   guardrails_in: "Checking your question",
   context_resolve: "Reading the conversation so far",
   query_writer: "Working out what to search for",
@@ -21,26 +21,20 @@ const PHASE_TEXT: Record<PipelinePhase, string> = {
   guardrails_out: "Final safety check",
 }
 
-/** Where the answer currently is in the pipeline, shown above the growing draft. */
-export function AnswerProgress({ phase, hasDraft }: { phase: PipelinePhase; hasDraft: boolean }) {
+/** Where the answer is in the pipeline. It sits under the draft, so the text never moves when it goes. */
+export function AnswerProgress({ phase }: { phase: PipelinePhase }) {
   const current = STEPS.findIndex((step) => step.phases.includes(phase))
   return (
-    <div className={`space-y-2 ${hasDraft ? "border-b border-gray-200 pb-3" : ""}`}>
-      <ol className="flex gap-1.5" aria-hidden="true">
+    <div aria-hidden="true" className="space-y-2">
+      <div className="flex gap-1">
         {STEPS.map((step, index) => (
-          <li key={step.label} className="flex-1 space-y-1">
-            <span
-              className={`block h-1 ${
-                index < current ? "bg-black" : index === current ? "bg-black animate-pulse motion-reduce:animate-none" : "bg-gray-200"
-              }`}
-            />
-            <span className={`block font-mono text-[10px] uppercase tracking-wider ${index === current ? "text-black" : "text-gray-500"}`}>
-              {step.label}
-            </span>
-          </li>
+          <span
+            key={step.label}
+            className={`h-1 flex-1 transition-colors duration-200 ${index <= current ? "bg-black" : "bg-gray-300"} ${index === current ? "animate-pulse" : ""}`}
+          />
         ))}
-      </ol>
-      <p role="status" className="text-xs text-gray-600">{PHASE_TEXT[phase]}…</p>
+      </div>
+      <p className="text-xs text-gray-600">{PHASE_TEXT[phase]}</p>
     </div>
   )
 }

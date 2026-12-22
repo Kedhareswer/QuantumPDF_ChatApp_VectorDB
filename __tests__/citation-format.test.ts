@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { findCitedChunk, linkCitations } from "@/lib/citation-format"
+import { holdCitations, findCitedChunk, linkCitations } from "@/lib/citation-format"
 
 const chunks = [
   { documentName: "Common_Labs.pdf", page: 3 },
@@ -75,5 +75,13 @@ describe("linkCitations", () => {
   it("does not touch markdown links or numeric arrays", () => {
     const input = "See [the docs](https://example.com) and the list [1, 2, 3]."
     expect(linkCitations(input, chunks)).toBe(input)
+  })
+})
+
+describe("holdCitations", () => {
+  it("shows an unnumbered chip while the answer is written and hides a half-typed marker", () => {
+    expect(holdCitations("Paid in 14 days [policy.pdf, p.1]. Then [poli")).toBe("Paid in 14 days[·](#cite-0). Then")
+    expect(holdCitations("A [a.pdf, p.1] [a.pdf, p.2].")).toBe("A[·](#cite-0)[·](#cite-0).")
+    expect(holdCitations("Use [a link](https://x.org) and [1, 2]")).toBe("Use [a link](https://x.org) and [1, 2]")
   })
 })

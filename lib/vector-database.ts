@@ -353,6 +353,9 @@ class WeaviateDatabase extends VectorDatabase {
       // A redirect could lead to an address the route's private-network check never saw.
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
+    }).catch((error: unknown) => {
+      // fetch only says "fetch failed".
+      throw new Error(`Weaviate did not answer at ${host}`, { cause: error })
     })
     const text = await response.text()
     if (!response.ok) throw new Error(`Weaviate request failed (HTTP ${response.status}): ${text.slice(0, 300)}`)

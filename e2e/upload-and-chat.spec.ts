@@ -31,7 +31,7 @@ test("upload a PDF, ask a question, get a page-cited, fact-checked answer that s
   await page.goto("/")
 
   // Configure the provider: entering a key triggers (debounced) engine initialization.
-  await page.getByPlaceholder("Enter your API key").first().fill("gsk_e2e_test_key")
+  await page.getByLabel("API key", { exact: true }).fill("gsk_e2e_test_key")
   await expect.poll(() => prompts().some((p) => p.includes("Reply with OK")), { timeout: 30_000 }).toBe(true)
 
   // Upload through the real /api/pdf/extract route.
@@ -41,8 +41,7 @@ test("upload a PDF, ask a question, get a page-cited, fact-checked answer that s
     mimeType: "application/pdf",
     buffer: buildPdf([PAGE_1, PAGE_2]),
   })
-  await page.getByRole("button", { name: "Process Document" }).click()
-  await expect(page.getByText("Document Added").first()).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText(/ added$/).first()).toBeVisible({ timeout: 60_000 })
 
   // Ask.
   const input = page.locator("#chat-input")
@@ -51,7 +50,7 @@ test("upload a PDF, ask a question, get a page-cited, fact-checked answer that s
   await page.getByRole("button", { name: "Send message" }).click()
 
   await expect(page.getByText("The warranty lasts 24 months from purchase").first()).toBeVisible({ timeout: 60_000 })
-  await expect(page.getByText(/Grounded: 100%/).first()).toBeVisible()
+  await expect(page.getByText(/^Fact check: 1 of 1 claims supported/).first()).toBeVisible()
 
   // The answering prompt labelled the chunk with the pages it spans: both pages
   // are short, so the chunker merges them, and the warranty text is on page 2.

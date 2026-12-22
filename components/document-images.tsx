@@ -1,6 +1,7 @@
 "use client"
 
 import { Button } from "@/components/ui/button"
+import { Modal } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
@@ -10,8 +11,7 @@ import type { ImageMatching } from "@/lib/pipeline-settings"
 import { useAppStore } from "@/lib/store"
 import { LOCAL_MODEL_DOWNLOAD_MB } from "@/lib/visual-embed"
 import Image from "next/image"
-import { X } from "lucide-react"
-import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useState, useSyncExternalStore } from "react"
 
 const NO_IMAGES: LibraryImage[] = []
 
@@ -42,67 +42,64 @@ function Thumbnail({ image, onOpen }: { image: LibraryImage; onOpen: () => void 
       type="button"
       onClick={onOpen}
       aria-label={`Open picture: ${image.label}`}
-      className="block w-full border border-gray-300 bg-white text-left hover:border-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+      className="block w-full border-2 border-gray-300 bg-white text-left transition-colors duration-150 hover:border-black focus-visible:outline-black"
     >
       <Picture image={image} className="block h-20 w-full object-contain p-1" />
-      <span className="block truncate border-t border-gray-200 px-1.5 py-1 text-[11px] text-gray-600">
+      <span className="block truncate border-t border-gray-200 px-2 py-1 text-xs text-gray-600">
         {image.page ? `Page ${image.page}` : image.label}
       </span>
     </button>
   )
 }
 
-function Viewer({ image, onClose }: { image: LibraryImage | null; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null)
-  const titleId = useId()
-  useEffect(() => {
-    if (image) dialog.current?.showModal()
-  }, [image])
-  if (!image) return null
+/** The last picture stays rendered while the dialog fades out. */
+function Viewer({ image, open, onClose }: { image: LibraryImage | null; open: boolean; onClose: () => void }) {
   return (
-    <dialog
-      ref={dialog}
-      aria-labelledby={titleId}
-      onClose={onClose}
-      onClick={(event) => event.target === event.currentTarget && event.currentTarget.close()}
-      className="m-auto max-h-[90dvh] w-[calc(100%-2rem)] max-w-3xl overflow-auto border-2 border-black bg-white p-0 text-black backdrop:bg-black/60"
+    <Modal
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      title={image?.label ?? ""}
+      description={image && `${image.documentName}${image.page ? `, page ${image.page}` : ""}`}
+      className="max-w-3xl [overflow-wrap:anywhere]"
     >
-      <div className="space-y-4 p-4 sm:p-6">
-        <div className="flex items-start justify-between gap-4">
-          <div className="min-w-0">
-            <h2 id={titleId} className="break-words text-base font-semibold">{image.label}</h2>
-            <p className="break-words text-sm text-gray-600">
-              {image.documentName}
-              {image.page ? `, page ${image.page}` : ""}
-            </p>
-          </div>
-          <Button variant="outline" size="sm" aria-label="Close" className="shrink-0 rounded-none border-2 border-black" onClick={() => dialog.current?.close()}>
-            <X className="h-4 w-4" />
-          </Button>
+      {image && (
+        <div className="min-h-0 space-y-4 overflow-y-auto border-t-2 border-black p-4 sm:p-6">
+          <Picture image={image} className="mx-auto h-auto max-h-[60dvh] w-auto max-w-full" />
+          {image.description && <p className="whitespace-pre-wrap text-sm text-gray-700">{image.description}</p>}
         </div>
-        <Picture image={image} className="mx-auto h-auto max-h-[60dvh] w-auto max-w-full" />
-        {image.description && <p className="whitespace-pre-wrap text-sm text-gray-700">{image.description}</p>}
-      </div>
-    </dialog>
+      )}
+    </Modal>
   )
+}
+
+function useViewer() {
+  const [image, setImage] = useState<LibraryImage | null>(null)
+  const [open, setOpen] = useState(false)
+  return {
+    show: (next: LibraryImage) => {
+      setImage(next)
+      setOpen(true)
+    },
+    viewer: <Viewer image={image} open={open} onClose={() => setOpen(false)} />,
+  }
 }
 
 /** Pictures next to an answer. Ones whose document is gone are left out. */
 export function AnswerImages({ images }: { images: ImageRef[] }) {
   const library = getImageLibrary()
   const loaded = useSyncExternalStore(library.subscribe, library.getSnapshot, () => NO_IMAGES)
-  const [open, setOpen] = useState<LibraryImage | null>(null)
+  const { show, viewer } = useViewer()
   const found = images.flatMap((ref) => loaded.find((image) => image.id === ref.id) ?? [])
   if (found.length === 0) return null
   return (
     <div className="space-y-2">
-      <p className="font-mono text-[11px] uppercase tracking-wider text-gray-500">Related pictures</p>
+      <p className="label-mono">Related pictures</p>
       <div className="grid grid-cols-3 gap-2">
         {found.map((image) => (
-          <Thumbnail key={image.id} image={image} onOpen={() => setOpen(image)} />
+          <Thumbnail key={image.id} image={image} onOpen={() => show(image)} />
         ))}
       </div>
-      <Viewer image={open} onClose={() => setOpen(null)} />
+      {viewer}
     </div>
   )
 }
@@ -111,7 +108,7 @@ const MATCHING: Array<{ value: ImageMatching; name: string; note: string }> = [
   { value: "off", name: "Off", note: "Pictures are found through the text around them and their descriptions." },
   {
     value: "local",
-    name: "In this browser (CLIP)",
+    name: "In this browser",
     note: `No key needed. Downloads a ${LOCAL_MODEL_DOWNLOAD_MB} MB model from Hugging Face once, with code from jsDelivr. Your pictures stay on this device.`,
   },
   { value: "googleai", name: "Google Gemini", note: "Sends your pictures and questions to Google. Not tested with a real key." },
@@ -123,7 +120,7 @@ const plural = (n: number) => `${n} ${n === 1 ? "picture" : "pictures"}`
 
 export function DocumentImages({ tools }: { tools: ImageTools }) {
   const { aiConfig, modelStatus, pipeline, setPipeline, visualApiKey, setVisualApiKey } = useAppStore()
-  const [open, setOpen] = useState<LibraryImage | null>(null)
+  const { show, viewer } = useViewer()
   const [showAll, setShowAll] = useState(false)
   const { images, job, undescribed, unmatched } = tools
   if (images.length === 0) return null
@@ -135,11 +132,11 @@ export function DocumentImages({ tools }: { tools: ImageTools }) {
     <div className="space-y-4">
       <div className="grid grid-cols-2 gap-2">
         {shown.map((image) => (
-          <Thumbnail key={image.id} image={image} onOpen={() => setOpen(image)} />
+          <Thumbnail key={image.id} image={image} onOpen={() => show(image)} />
         ))}
       </div>
       {images.length > 6 && (
-        <Button variant="ghost" size="sm" className="w-full rounded-none text-xs" onClick={() => setShowAll(!showAll)}>
+        <Button variant="ghost" className="w-full" onClick={() => setShowAll(!showAll)}>
           {showAll ? "Show fewer" : `Show all ${images.length}`}
         </Button>
       )}
@@ -149,8 +146,8 @@ export function DocumentImages({ tools }: { tools: ImageTools }) {
           <p className="text-xs">
             {job.kind === "describe" ? "Describing" : "Preparing"} pictures: {job.done} of {job.total}
           </p>
-          <Progress value={(job.done / job.total) * 100} className="h-2" />
-          <Button variant="outline" size="sm" onClick={tools.stop} className="w-full rounded-none border-2 border-black">
+          <Progress aria-label="Picture progress" value={(job.done / job.total) * 100} className="h-2" />
+          <Button variant="outline" onClick={tools.stop} className="w-full">
             Stop
           </Button>
         </div>
@@ -160,10 +157,9 @@ export function DocumentImages({ tools }: { tools: ImageTools }) {
             <div className="space-y-2">
               <Button
                 variant="outline"
-                size="sm"
                 disabled={modelStatus !== "ready"}
                 onClick={() => void tools.describe()}
-                className="w-full rounded-none border-2 border-black"
+                className="w-full"
               >
                 Describe {plural(undescribed.length)}
               </Button>
@@ -176,9 +172,9 @@ export function DocumentImages({ tools }: { tools: ImageTools }) {
           )}
 
           <div className="space-y-2">
-            <span className="block text-xs text-gray-600" id="image-matching-label">Match pictures by how they look</span>
+            <span className="block text-sm font-medium" id="image-matching-label">Match pictures by how they look</span>
             <Select value={mode.value} onValueChange={(value) => setPipeline({ imageMatching: value as ImageMatching })}>
-              <SelectTrigger aria-labelledby="image-matching-label" className="h-9 w-full rounded-none border-black text-xs">
+              <SelectTrigger aria-labelledby="image-matching-label">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -196,18 +192,18 @@ export function DocumentImages({ tools }: { tools: ImageTools }) {
                 placeholder={tools.needsKey || visualApiKey ? `${mode.name} API key` : "Using your Gemini key"}
                 value={visualApiKey}
                 onChange={(event) => setVisualApiKey(event.target.value.trim())}
-                className="h-9 rounded-none border-black text-xs"
+               
               />
             )}
             {unmatched.length > 0 && (
-              <Button variant="outline" size="sm" onClick={() => void tools.match()} className="w-full rounded-none border-2 border-black">
+              <Button variant="outline" onClick={() => void tools.match()} className="w-full">
                 Prepare {plural(unmatched.length)}
               </Button>
             )}
           </div>
         </>
       )}
-      <Viewer image={open} onClose={() => setOpen(null)} />
+      {viewer}
     </div>
   )
 }

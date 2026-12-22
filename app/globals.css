@@ -13,370 +13,124 @@
   --color-secondary: hsl(0 0% 96%);
   --color-secondary-foreground: hsl(0 0% 0%);
   --color-muted: hsl(0 0% 96%);
-  --color-muted-foreground: hsl(0 0% 45%);
-  --color-accent: hsl(0 0% 96%);
+  --color-muted-foreground: hsl(0 0% 40%);
+  --color-accent: hsl(0 0% 94%);
   --color-accent-foreground: hsl(0 0% 0%);
-  --color-destructive: hsl(0 84% 60%);
-  --color-destructive-foreground: hsl(0 0% 98%);
+  /* The only hue in the interface: something failed, or a claim has no support. */
+  --color-destructive: hsl(0 72% 42%);
+  --color-destructive-foreground: hsl(0 0% 100%);
   --color-border: hsl(0 0% 0%);
   --color-input: hsl(0 0% 0%);
   --color-ring: hsl(0 0% 0%);
+
+  /* Square corners everywhere. Tailwind 4 reads these, not --radius. */
   --radius: 0rem;
-  /* Tailwind 4's rounded-* utilities read these, not --radius, so the square
-     brand corners never applied. Zero them; rounded-full (pills/dots) is unaffected. */
   --radius-xs: 0rem;
   --radius-sm: 0rem;
   --radius-md: 0rem;
   --radius-lg: 0rem;
   --radius-xl: 0rem;
   --radius-2xl: 0rem;
-}
 
-:root {
-  /* Enhanced spacing variables */
-  --spacing-xs: 0.25rem;
-  --spacing-sm: 0.5rem;
-  --spacing-md: 1rem;
-  --spacing-lg: 1.5rem;
-  --spacing-xl: 2rem;
-  --spacing-2xl: 3rem;
+  --font-mono: "Courier New", Courier, monospace;
+  --shadow-hard: 4px 4px 0 0 #000;
 
-  /* Focus ring for accessibility */
-  --focus-ring: 0 0 0 2px rgba(0, 0, 0, 0.8);
-  --focus-ring-offset: 2px;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
 @layer base {
   * {
     border-color: var(--color-border);
   }
+
   body {
     background-color: var(--color-background);
     color: var(--color-foreground);
-    font-feature-settings: "rlig" 1, "calt" 1;
-    line-height: 1.6;
-    letter-spacing: 0.01em;
-  }
-
-  /* Enhanced focus styles for accessibility */
-  *:focus-visible {
-    outline: 2px solid var(--color-foreground);
-    outline-offset: 2px;
-    border-radius: 2px;
-  }
-
-  /* Skip to content link for screen readers */
-  .skip-to-content {
-    position: absolute;
-    top: -40px;
-    left: 6px;
-    background: black;
-    color: white;
-    padding: 8px;
-    text-decoration: none;
-    border-radius: 4px;
-    z-index: 1000;
-    font-weight: bold;
-  }
-
-  .skip-to-content:focus {
-    top: 6px;
-  }
-}
-
-/* Enhanced scrollbar with better contrast */
-::-webkit-scrollbar {
-  width: 12px;
-}
-
-::-webkit-scrollbar-track {
-  background: #f8f9fa;
-  border: 1px solid #000;
-  border-radius: 0;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #000;
-  border-radius: 0;
-  border: 2px solid #f8f9fa;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #333;
-}
-
-/* Improved typography hierarchy */
-.text-hierarchy-1 {
-  font-size: 1.5rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
-  line-height: 1.2;
-}
-
-.text-hierarchy-2 {
-  font-size: 1.25rem;
-  font-weight: 700;
-  line-height: 1.3;
-}
-
-.text-hierarchy-3 {
-  font-size: 1.125rem;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.text-hierarchy-4 {
-  font-size: 1rem;
-  font-weight: 500;
-  line-height: 1.5;
-}
-
-/* Enhanced spacing utilities */
-.space-content > * + * {
-  margin-top: var(--spacing-md);
-}
-
-.space-content-lg > * + * {
-  margin-top: var(--spacing-lg);
-}
-
-.space-content-xl > * + * {
-  margin-top: var(--spacing-xl);
-}
-
-/* Improved button focus and hover states */
-.btn-enhanced {
-  transition: all 0.2s ease-in-out;
-}
-
-.btn-enhanced:focus {
-  box-shadow: 0 0 0 2px var(--color-background), 0 0 0 4px var(--color-foreground);
-}
-
-.btn-enhanced:active {
-  transform: scale(0.95);
-}
-
-.btn-enhanced:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.1);
-}
-
-/* Enhanced card styling with better spacing */
-.card-enhanced {
-  border: 2px solid var(--color-foreground);
-  box-shadow: none;
-  background-color: var(--color-background);
-  transition: all 0.2s ease-in-out;
-}
-
-.card-enhanced:hover {
-  box-shadow: 4px 4px 0px rgba(0, 0, 0, 0.1);
-  transform: translateY(-1px);
-}
-
-/* Message bubble improvements */
-.message-bubble {
-  border: 2px solid #000;
-  word-wrap: break-word;
-  min-width: 0;
-}
-
-/* Question: a compact black block on the right */
-.message-bubble-user {
-  background-color: #000;
-  color: #fff;
-  padding: 0.75rem 1rem;
-  max-width: min(85%, 42rem);
-}
-
-/* Answer: full-width white card with the hard offset shadow used across the brand */
-.message-bubble-assistant {
-  background-color: #fff;
-  color: #000;
-  padding: 1.5rem 1.75rem;
-  box-shadow: 4px 4px 0 0 #000;
-}
-
-/* Loading animation improvements */
-@keyframes pulse-enhanced {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.7;
-    transform: scale(1.05);
-  }
-}
-
-.animate-pulse-enhanced {
-  animation: pulse-enhanced 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
-}
-
-/* Fade-in animation for skeleton loaders */
-@keyframes fade-in {
-  0% {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  100% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.animate-fade-in {
-  animation: fade-in 0.3s ease-out;
-}
-
-/* Smooth skeleton shimmer effect */
-@keyframes skeleton-shimmer {
-  0% {
-    background-position: -468px 0;
-  }
-  100% {
-    background-position: 468px 0;
-  }
-}
-
-.skeleton-shimmer {
-  background: linear-gradient(90deg, #f0f0f0 25%, #e0e0e0 50%, #f0f0f0 75%);
-  background-size: 400% 100%;
-  animation: skeleton-shimmer 1.2s ease-in-out infinite;
-}
-
-/* Improved form styling */
-.form-enhanced input,
-.form-enhanced textarea,
-.form-enhanced select {
-  border: 2px solid var(--color-foreground);
-  transition: all 0.2s;
-  background-color: var(--color-background);
-  color: var(--color-foreground);
-}
-
-.form-enhanced input:focus,
-.form-enhanced textarea:focus,
-.form-enhanced select:focus {
-  outline: none;
-  border-color: var(--color-foreground);
-  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.1);
-}
-
-/* Enhanced responsive spacing */
-@media (max-width: 768px) {
-  .space-content > * + * {
-    margin-top: var(--spacing-sm);
-  }
-
-  /* Mobile typography adjustments */
-  .text-hierarchy-1 {
-    font-size: 1.125rem;
-    font-weight: 700;
-    line-height: 1.3;
-  }
-
-  .text-hierarchy-2 {
-    font-size: 1rem;
-    font-weight: 700;
-    line-height: 1.4;
-  }
-
-  .text-hierarchy-3 {
-    font-size: 0.875rem;
-    font-weight: 600;
-    line-height: 1.4;
-  }
-
-  .text-hierarchy-4 {
-    font-size: 0.75rem;
-    font-weight: 500;
     line-height: 1.5;
-  }
-
-  /* Ensure text wraps properly on mobile */
-  body {
-    word-wrap: break-word;
     overflow-wrap: break-word;
-    hyphens: auto;
   }
 
-  /* Message bubble improvements for mobile */
+  /* Tailwind 4 leaves buttons with the arrow cursor. */
+  button:not(:disabled),
+  [role="button"]:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  *:focus-visible {
+    outline: 2px solid currentColor;
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* Small section label, the mono voice of the theme. */
+  .label-mono {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    line-height: 1rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    color: var(--color-gray-600);
+  }
+
   .message-bubble {
-    word-break: break-word;
+    border: 2px solid #000;
+    min-width: 0;
   }
 
+  /* Question: a compact black block on the right */
+  .message-bubble-user {
+    background-color: #000;
+    color: #fff;
+    padding: 0.75rem 1rem;
+    max-width: min(85%, 42rem);
+  }
+
+  /* Answer: full-width white card with the hard offset shadow used across the brand */
   .message-bubble-assistant {
-    padding: 1rem;
-    box-shadow: 3px 3px 0 0 #000;
+    background-color: #fff;
+    color: #000;
+    padding: 1.5rem;
+    box-shadow: 4px 4px 0 0 #000;
   }
 
-  /* Reduce padding on cards for mobile */
-  .card-enhanced {
-    padding: 0.5rem;
-  }
-}
-
-/* High contrast mode support */
-@media (prefers-contrast: high) {
-  :root {
-    --color-border: hsl(0 0% 0%);
-    --color-foreground: hsl(0 0% 0%);
-    --color-background: hsl(0 0% 100%);
-  }
-
-  .card-enhanced {
-    border-width: 4px;
-  }
-
-  .message-bubble {
-    border-width: 4px;
+  @media (max-width: 640px) {
+    .message-bubble-assistant {
+      padding: 1rem;
+    }
   }
 }
 
-/* Reduced motion support */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #000 transparent;
+}
+
+/* Less motion, not none: movement and scaling go, short fades stay. */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    --tw-enter-translate-x: 0 !important;
+    --tw-enter-translate-y: 0 !important;
+    --tw-enter-scale: 1 !important;
+    --tw-exit-translate-x: 0 !important;
+    --tw-exit-translate-y: 0 !important;
+    --tw-exit-scale: 1 !important;
+    scroll-behavior: auto !important;
+  }
+
+  .motion-move {
+    transition-property: opacity, background-color, color, border-color !important;
   }
 }
 
-/* Print styles */
 @media print {
-  body {
-    background: white !important;
-    color: black !important;
-  }
-
-  .no-print {
-    display: none !important;
-  }
-
   .message-bubble {
     border: 1px solid black !important;
     box-shadow: none !important;
   }
-}
-/* Monospace font for code-like appearance */
-.font-mono {
-  font-family: "Courier New", Courier, monospace;
-}
-
-/* Custom focus styles */
-.focus\:ring-0:focus {
-  --tw-ring-shadow: none !important;
-  box-shadow: none !important;
-}
-
-/* Notebook-style lines for text areas */
-.notebook-lines {
-  background-image: linear-gradient(transparent 23px, #000 24px);
-  background-size: 100% 24px;
-  line-height: 24px;
 }

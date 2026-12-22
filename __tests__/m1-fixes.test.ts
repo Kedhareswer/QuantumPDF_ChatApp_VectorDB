@@ -11,8 +11,8 @@ import {
   parseSharedSession,
   toValidDate,
 } from "@/lib/session-share"
-import { escapeHtml } from "@/components/quick-actions"
-import { buildSafeZipEntryNames } from "@/components/document-library"
+import { escapeHtml, exportChat } from "@/lib/chat-export"
+import { buildSafeZipEntryNames } from "@/lib/document-export"
 
 vi.mock("@/components/ui/dropdown-menu", async () => {
   const React = await import("react")
@@ -297,13 +297,7 @@ describe("M1 security & core regression fixes", () => {
     expect(answerCalls.length).toBe(callsBeforeBlocked)
   })
 
-  it("handles QuickActions exports safely with non-string sources, invalid timestamps, and blocked/allowed popups", async () => {
-    ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-    const { createElement } = await import("react")
-    const { createRoot } = await import("react-dom/client")
-    const { act } = await import("react")
-    const { QuickActions } = await import("@/components/quick-actions")
-
+  it("exports a chat safely with non-string sources, invalid timestamps, and blocked/allowed popups", async () => {
     // Seed store with string timestamp, invalid Date, and non-string source
     useAppStore.setState({
       messages: [
@@ -343,23 +337,10 @@ describe("M1 security & core regression fixes", () => {
     vi.stubGlobal("URL", Object.assign(URL, { createObjectURL, revokeObjectURL }))
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
 
-    const container = document.createElement("div")
-    document.body.appendChild(container)
-    const root = createRoot(container)
-    await act(async () => {
-      root.render(createElement(QuickActions, { onClearChat: () => {}, onNewSession: () => {} }))
-    })
-
-    const clickItem = async (label: string) => {
-      const btn = Array.from(container.querySelectorAll("button")).find((b) => b.textContent?.includes(label))
-      expect(btn).toBeTruthy()
-      await act(async () => {
-        btn!.click()
-      })
-    }
+    const chat = useAppStore.getState()
 
     // 1. JSON export succeeds even with invalid/string timestamps and non-string sources
-    await clickItem("JSON Data")
+    expect(exportChat("json", chat)).toBe(true)
     expect(createObjectURL).toHaveBeenCalledTimes(1)
     expect(capturedBlob).not.toBeNull()
     const jsonText = await capturedBlob!.text()
@@ -368,7 +349,7 @@ describe("M1 security & core regression fixes", () => {
 
     // 2. PDF export handles blocked popup (window.open returns null) without throwing
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null)
-    await clickItem("PDF (Print)")
+    expect(exportChat("pdf", chat)).toBe(false)
     expect(openSpy).toHaveBeenCalledTimes(1)
 
     // 3. PDF export clears opener, escapes HTML, and handles non-string source + invalid timestamp
@@ -385,16 +366,11 @@ describe("M1 security & core regression fixes", () => {
       close: vi.fn(),
     }
     openSpy.mockReturnValue(fakeWin as unknown as Window)
-    await clickItem("PDF (Print)")
+    expect(exportChat("pdf", chat)).toBe(true)
     expect(fakeWin.opener).toBeNull()
     expect(written).toHaveLength(1)
     expect(written[0]).toContain("&lt;script&gt;alert(1)&lt;/script&gt;")
     expect(written[0]).toContain("<li>42</li>")
     expect(written[0]).not.toContain("<script>alert(1)</script>")
-
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
   })
 })

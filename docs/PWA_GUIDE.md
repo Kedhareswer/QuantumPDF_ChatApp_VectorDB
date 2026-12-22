@@ -88,61 +88,9 @@ QuantumPDF is a fully-functional Progressive Web App that can be installed on de
 
 ### Programmatic Install Prompt
 
-The live component is `components/pwa-install-prompt.tsx`. It captures the
-`beforeinstallprompt` event, renders a dismissible install card, hides itself
-once the app is installed (`appinstalled` / `display-mode: standalone`), and
-suppresses re-prompting for 7 days after a dismissal (persisted in
-`localStorage` under `pwa-prompt-dismissed`). Logging goes through
-`lib/logger.ts` (`logger.debug`), not `console.log`.
-
-```typescript
-// components/pwa-install-prompt.tsx (condensed)
-'use client'
-
-import { logger } from '@/lib/logger'
-import { useEffect, useState } from 'react'
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>
-}
-
-const DISMISS_KEY = 'pwa-prompt-dismissed'
-
-export function PWAInstallPrompt() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null)
-  const [showInstallPrompt, setShowInstallPrompt] = useState(false)
-
-  useEffect(() => {
-    const handleBeforeInstallPrompt = (e: Event) => {
-      e.preventDefault()
-      setDeferredPrompt(e as BeforeInstallPromptEvent)
-      setShowInstallPrompt(true)
-    }
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-  }, [])
-
-  const handleInstallClick = async () => {
-    if (!deferredPrompt) return
-    deferredPrompt.prompt()
-    const { outcome } = await deferredPrompt.userChoice
-    logger.debug(`User ${outcome} the install prompt`)
-    setDeferredPrompt(null)
-    setShowInstallPrompt(false)
-  }
-
-  const handleDismiss = () => {
-    setShowInstallPrompt(false)
-    localStorage.setItem(DISMISS_KEY, Date.now().toString())
-  }
-
-  if (!showInstallPrompt) return null
-
-  // Renders a styled install/dismiss card (see source for full JSX).
-  return (/* ... */ null)
-}
-```
+`lib/install-prompt.ts` captures the browser's `beforeinstallprompt` event. When the
+browser offers it, **Install as an app** appears in the menu at the top right of the
+chat; nothing pops up on its own.
 
 ---
 

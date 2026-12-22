@@ -1,43 +1,36 @@
 "use client"
 
-import { logger } from "@/lib/logger"
-import { Button } from "@/components/ui/button"
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import {
-    Activity,
-    ChevronLeft,
-    ChevronRight,
-    FileText,
-    Menu,
-    Settings,
-    X
-} from "lucide-react"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-
+import { ChatActions } from "@/components/chat-actions"
 import { ChatInterface } from "@/components/chat-interface"
+import type { AskOptions } from "@/components/composer"
+import { ConfirmHost } from "@/components/confirm-dialog"
 import { DocumentImages } from "@/components/document-images"
 import { DocumentLibrary } from "@/components/document-library"
+import { DocumentUpload, QueuedFiles } from "@/components/document-upload"
+import { DropZone } from "@/components/drop-zone"
 import { ErrorBoundary } from "@/components/error-boundary"
-import { ErrorHandler } from "@/components/error-handler"
-import { OnboardingTour } from "@/components/onboarding-tour"
-import { SystemStatus } from "@/components/system-status"
-import { UnifiedConfiguration, type TestConnectionResult } from "@/components/unified-configuration"
-import { UnifiedPDFProcessor } from "@/components/unified-pdf-processor"
-import { AIClient, isAbortError, type AIConfig } from "@/lib/ai-client"
-import { prefetchAnydoc } from "@/lib/anydoc-client"
+import { Notifications } from "@/components/notifications"
+import { SetupPanel, type TestResult } from "@/components/setup-panel"
+import { PHONE, Sidebar, type Panel } from "@/components/sidebar"
+import { Button } from "@/components/ui/button"
+import { ACCEPTED_FILES, useDocumentQueue } from "@/hooks/use-document-queue"
 import { useImageTools } from "@/hooks/use-image-tools"
+import { useMediaQuery } from "@/hooks/use-media-query"
+import { AIClient, isAbortError } from "@/lib/ai-client"
+import { providerName } from "@/lib/ai-providers"
+import { prefetchAnydoc } from "@/lib/anydoc-client"
 import { describedImagePassage, getImageLibrary, imageLabel } from "@/lib/image-library"
+import { logger } from "@/lib/logger"
 import { RAGEngine, type PipelinePhase } from "@/lib/rag-engine"
+import { loadSample } from "@/lib/sample-document"
 import { SessionPersistence, createIndexedDBStore } from "@/lib/session-persistence"
 import { parseSharedSession, readSharedParam } from "@/lib/session-share"
 import { useAppStore, type Document } from "@/lib/store"
-import type { VectorDBConfig, VectorDocument } from "@/lib/vector-database-types"
 import { VectorDatabaseClient } from "@/lib/vector-database-client"
+import type { VectorDBConfig, VectorDocument } from "@/lib/vector-database-types"
 import type { ExtractedImage } from "@/types/multimodal-types"
-
-const SIDEBAR_TAB_CLASS =
-  "rounded-none h-10 gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-600 hover:text-black data-[state=active]:bg-black data-[state=active]:text-white data-[state=active]:shadow-none"
-const SIDEBAR_HEADING_CLASS = "font-mono text-[11px] font-bold uppercase tracking-[0.15em] text-gray-500"
+import { Menu } from "lucide-react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 /**
  * Generates a unique id for chat messages. Defined at module scope so the
@@ -89,6 +82,20 @@ function addAltTextPassages(document: Document, images: ExtractedImage[]): Array
   })
 }
 
+function detectQuestionComplexity(question: string): "simple" | "normal" | "complex" {
+  if (/(what is|when|where|who|date|name|title)/i.test(question) && question.length < 50) return "simple"
+  if (
+    /(analyze|compare|evaluate|synthesize|implications|relationships|comprehensive|detailed analysis)/i.test(question) ||
+    question.length > 150 ||
+    (question.match(/\?/g) || []).length > 1
+  ) {
+    return "complex"
+  }
+  return "normal"
+}
+
+const STATUS = { config: "Not connected", loading: "Connecting", error: "Connection failed", ready: "" }
+
 export default function QuantumPDFChatbot() {
   const {
     // State
@@ -98,10 +105,7 @@ export default function QuantumPDFChatbot() {
     vectorDBConfig,
     isProcessing,
     modelStatus,
-    activeTab,
     sidebarOpen,
-    sidebarCollapsed,
-    errors,
 
     // Actions
     addMessage,
@@ -116,7 +120,6 @@ export default function QuantumPDFChatbot() {
     setSidebarOpen,
     setSidebarCollapsed,
     addError,
-    removeError,
     updateMessage,
     restoreSession,
     pipeline,
@@ -128,34 +131,26 @@ export default function QuantumPDFChatbot() {
   const [persistence] = useState(() => new SessionPersistence(createIndexedDBStore()))
   const [sessionRestored, setSessionRestored] = useState(false)
   const [isSharedPreview, setIsSharedPreview] = useState(false)
-  const vectorDB = useMemo(() => new VectorDatabaseClient(vectorDBConfig), [vectorDBConfig])
+  // Without its key or address an external index cannot be used, and the browser is searched alone.
+  const indexIncomplete = vectorDBConfig.provider === "pinecone" ? !vectorDBConfig.apiKey : vectorDBConfig.provider === "weaviate" && !vectorDBConfig.url
+  const vectorDB = useMemo(
+    () => new VectorDatabaseClient(indexIncomplete ? { ...vectorDBConfig, provider: "local" } : vectorDBConfig),
+    [indexIncomplete, vectorDBConfig],
+  )
   const vectorDBRef = useRef(vectorDB)
   useEffect(() => {
     vectorDBRef.current = vectorDB
   }, [vectorDB])
-  const [embeddingStatus, setEmbeddingStatus] = useState<{
-    active: boolean
-    stage: "idle" | "embedding" | "indexing"
-    documentName: string
-    completed: number
-    total: number
-    textPreview: string
-    startedAt: number | null
-  }>({
-    active: false,
-    stage: "idle",
-    documentName: "",
-    completed: 0,
-    total: 0,
-    textPreview: "",
-    startedAt: null,
-  })
-
-  // Check if chat is ready (RAG mode requires docs; direct chat mode only needs a ready provider).
   const abortRef = useRef<AbortController | null>(null)
   const handleStop = useCallback(() => abortRef.current?.abort(), [])
 
-  const isChatReady = modelStatus === "ready" && documents.length > 0
+  const [input, setInput] = useState("")
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const filePicker = useRef<HTMLInputElement>(null)
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const isPhone = useMediaQuery(PHONE)
+  // Raised by "Try again" to run the connection effect once more.
+  const [connectAttempt, setConnectAttempt] = useState(0)
 
   const imageTools = useImageTools(ragEngine, async (document, from) => {
     replaceDocument(document)
@@ -182,8 +177,8 @@ export default function QuantumPDFChatbot() {
         console.warn("Vector DB re-sync failed after re-embedding:", error)
         addError({
           type: "warning",
-          title: "Vector DB Sync Warning",
-          message: `Re-embedded locally, but syncing to remote vector store failed: ${error instanceof Error ? error.message : "Unknown error"}`,
+          title: "Search index not updated",
+          message: `Your documents were re-indexed here, but the external index was not updated: ${error instanceof Error ? error.message : "Unknown error"}`,
         })
       }
     }
@@ -220,8 +215,8 @@ export default function QuantumPDFChatbot() {
             setIsSharedPreview(true)
             addError({
               type: "info",
-              title: "Shared Transcript Loaded",
-              message: `Loaded ${parsed.messages.length} shared message(s) in preview mode. Your saved history is preserved.`,
+              title: "You are reading a shared chat",
+              message: "Your own saved chat is untouched. Reload the page to go back to it.",
             })
             setSessionRestored(true)
           }
@@ -231,7 +226,7 @@ export default function QuantumPDFChatbot() {
         if (!cancelled) {
           addError({
             type: "error",
-            title: "Invalid Share Link",
+            title: "This link could not be opened",
             message: parsed.error,
           })
         }
@@ -327,12 +322,7 @@ export default function QuantumPDFChatbot() {
       } catch (error) {
         if (cancelled) return
         console.error("Failed to initialize RAG engine:", error)
-        setModelStatus("error")
-        addError({
-          type: "error",
-          title: "RAG Engine Error",
-          message: error instanceof Error ? error.message : "Failed to initialize RAG engine",
-        })
+        setModelStatus("error", error instanceof Error ? error.message : "The provider did not answer.")
       }
     }, 600)
 
@@ -340,36 +330,29 @@ export default function QuantumPDFChatbot() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [addError, aiConfig.apiKey, aiConfig.baseUrl, aiConfig.model, aiConfig.provider, embeddingKey, ragEngine, setModelStatus, syncReembeddedDocuments])
+  }, [connectAttempt, aiConfig.apiKey, aiConfig.baseUrl, aiConfig.model, aiConfig.provider, embeddingKey, ragEngine, setModelStatus, syncReembeddedDocuments])
 
   useEffect(() => {
-    // Initialize the (memoized) vector database client whenever it is recreated.
-    vectorDB.initialize().catch((error) => {
-      console.error("Failed to initialize vector database:", error)
-      addError({
-        type: "warning",
-        title: "Vector DB Warning",
-        message: `Using local storage: ${error.message}`,
+    // Wait for typing to stop: connecting creates the index, and half a name must not become one.
+    let cancelled = false
+    const timer = setTimeout(() => {
+      vectorDB.initialize().catch((error) => {
+        if (cancelled) return
+        console.error("Failed to initialize vector database:", error)
+        addError({
+          type: "warning",
+          title: "Search index unavailable",
+          message: `Passages are searched in this browser instead. ${error.message}`,
+        })
       })
-    })
+    }, 900)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
   }, [vectorDB, addError])
 
-  const handleSendMessage = async (content: string, options?: {
-    showThinking?: boolean,
-    complexityLevel?: 'simple' | 'normal' | 'complex',
-    useContext?: boolean,
-    documentIds?: string[]
-  }) => {
-    if ((options?.useContext ?? true) && !documents.length) {
-      addError({
-        type: "warning",
-        title: "No Documents",
-        message: "Please upload at least one document before chatting.",
-      })
-      setActiveTab("documents")
-      return
-    }
-
+  const handleSendMessage = async (content: string, options?: AskOptions) => {
     const userMessage = {
       id: createId(),
       role: "user" as const,
@@ -418,7 +401,6 @@ export default function QuantumPDFChatbot() {
     try {
       // Determine complexity based on question characteristics
       const detectedComplexity = options?.complexityLevel || detectQuestionComplexity(content)
-      const showThinking = options?.showThinking || detectedComplexity === 'complex'
       const generation = { temperature: aiConfig.temperature, maxTokens: aiConfig.maxTokens }
 
       if (options?.useContext === false) {
@@ -441,7 +423,6 @@ export default function QuantumPDFChatbot() {
       }
 
       const response = await ragEngine.query(content, {
-        showThinking,
         complexityLevel: detectedComplexity,
         conversationHistory: recentHistory,
         filters: options?.documentIds?.length ? { documentIds: options.documentIds } : undefined,
@@ -491,7 +472,6 @@ export default function QuantumPDFChatbot() {
         content: shown ? `${shown}\n\n_The answer was cut off: ${message}_` : `I couldn't answer that: ${message}`,
         metadata: { responseTime: Math.round(nowMs() - startTime) },
       })
-      addError({ type: "error", title: "Chat Error", message })
     } finally {
       stopPainting()
       if (abortRef.current === controller) abortRef.current = null
@@ -499,138 +479,23 @@ export default function QuantumPDFChatbot() {
     }
   }
 
-  // Helper function to detect question complexity
-  const detectQuestionComplexity = (question: string): 'simple' | 'normal' | 'complex' => {
-    
-    // Simple questions - direct factual queries
-    if (/(what is|when|where|who|date|name|title)/i.test(question) && question.length < 50) {
-      return 'simple'
-    }
-    
-    // Complex questions - analysis, comparison, synthesis
-    if (/(analyze|compare|evaluate|synthesize|implications|relationships|comprehensive|detailed analysis)/i.test(question) || 
-        question.length > 150 ||
-        (question.match(/\?/g) || []).length > 1) {
-      return 'complex'
-    }
-    
-    // Default to normal for everything else
-    return 'normal'
-  }
-
-  const handleDocumentUpload = async (document: Document, images: ExtractedImage[] = []) => {
+  const addToLibrary = async (document: Document, images: ExtractedImage[], onProgress: (stage: string, percent: number) => void) => {
+    const imagePassages = addAltTextPassages(document, images)
+    await ragEngine.addDocument(document, ({ completed, total }) =>
+      onProgress(`Indexing passage ${Math.min(completed + 1, total)} of ${total}`, total ? (completed / total) * 100 : 0),
+    )
+    addDocument(document)
+    if (useAppStore.getState().rememberSession) void persistence.saveDocument(document)
+    await getImageLibrary().add(document, images, imagePassages)
     try {
-      const imagePassages = addAltTextPassages(document, images)
-      logger.debug("=== Page: Document upload started ===")
-      logger.debug("Received document:", {
-        name: document.name,
-        id: document.id,
-        hasChunks: !!document.chunks,
-        chunksLength: document.chunks?.length,
-        hasEmbeddings: !!document.embeddings,
-        embeddingsLength: document.embeddings?.length,
-        uploadedAt: document.uploadedAt
-      })
-
-      // Check RAG engine status before adding document
-      logger.debug("RAG Engine status before adding document:")
-      logger.debug("- RAG Engine available:", !!ragEngine)
-      logger.debug("- RAG Engine healthy:", ragEngine ? ragEngine.isHealthy() : false)
-      if (ragEngine) {
-        const status = ragEngine.getStatus()
-        logger.debug("- RAG Engine initialized:", status.initialized)
-        logger.debug("- Current document count:", status.documentCount)
-        logger.debug("- Current provider:", status.currentProvider)
-        logger.debug("- Current model:", status.currentModel)
-      }
-
-      logger.debug("🔄 Adding document to RAG engine...")
-      setEmbeddingStatus({
-        active: true,
-        stage: "embedding",
-        documentName: document.name || "document",
-        completed: 0,
-        total: Array.isArray(document.chunks) ? document.chunks.length : 0,
-        textPreview: "",
-        startedAt: Date.now(),
-      })
-
-      await ragEngine.addDocument(document, (progress) => {
-        setEmbeddingStatus((prev) => ({
-          ...prev,
-          active: true,
-          stage: "embedding",
-          documentName: progress.documentName || prev.documentName,
-          completed: progress.completed,
-          total: progress.total,
-          textPreview: progress.textPreview,
-        }))
-      })
-      logger.debug("✅ Document successfully added to RAG engine")
-      
-      logger.debug("🔄 Adding document to store...")
-      addDocument(document)
-      if (rememberSession) void persistence.saveDocument(document)
-      await getImageLibrary().add(document, images, imagePassages)
-      logger.debug("✅ Document successfully added to store")
-
-      // Add to vector database
-      logger.debug("🔄 Preparing vector database documents...")
-      const vectorDocuments = toVectorDocuments(document)
-      logger.debug("- Vector documents prepared:", vectorDocuments.length)
-
-      logger.debug("🔄 Adding documents to vector database...")
-      setEmbeddingStatus((prev) => ({ ...prev, stage: "indexing" }))
-      await vectorDB.addDocuments(vectorDocuments)
-      logger.debug("✅ Documents successfully added to vector database")
-
-      // If this is the first document and AI is configured, keep sidebar focused on docs
-      if (documents.length === 0 && modelStatus === "ready") {
-        logger.debug("🔄 First document added - keeping document tab active")
-        setTimeout(() => setActiveTab("documents"), 1000)
-      }
-
-      // Final status check
-      logger.debug("Final status after document upload:")
-      if (ragEngine) {
-        const finalStatus = ragEngine.getStatus()
-        logger.debug("- RAG Engine document count:", finalStatus.documentCount)
-        logger.debug("- RAG Engine total chunks:", finalStatus.totalChunks)
-      }
-      logger.debug("- Store document count:", documents.length + 1) // +1 because state update is async
-
-      addError({
-        type: "success",
-        title: "Document Added",
-        message: `Successfully processed ${document.name} with ${document.chunks?.length || 0} chunks`,
-      })
-      
-      logger.debug("=== Page: Document upload completed successfully ===")
+      if (indexIncomplete) throw new Error("Its key or address is missing in Setup, under Data.")
+      await vectorDBRef.current.addDocuments(toVectorDocuments(document))
     } catch (error) {
-      console.error("❌ Error in handleDocumentUpload:", error)
-      console.error("Document that failed:", {
-        name: document?.name,
-        id: document?.id,
-        hasChunks: !!document?.chunks,
-        chunksLength: document?.chunks?.length,
-        hasEmbeddings: !!document?.embeddings,
-        embeddingsLength: document?.embeddings?.length
-      })
-      
-      addError({
-        type: "error",
-        title: "Document Processing Failed",
-        message: error instanceof Error ? error.message : "Unknown error",
-      })
-    } finally {
-      setEmbeddingStatus((prev) => ({
-        ...prev,
-        active: false,
-        stage: "idle",
-        textPreview: "",
-      }))
+      // The document works from this browser either way.
+      addError({ type: "warning", title: "Not copied to the external index", message: error instanceof Error ? error.message : "Unknown error" })
     }
   }
+  const queue = useDocumentQueue(modelStatus === "ready" && sessionRestored, addToLibrary)
 
   const handleRemoveDocument = async (id: string) => {
     try {
@@ -638,46 +503,27 @@ export default function QuantumPDFChatbot() {
       removeDocument(id)
       await getImageLibrary().removeDocument(id)
       await persistence.deleteDocument(id)
+      if (indexIncomplete) throw new Error("The external index was not reached: its key or address is missing in Setup, under Data.")
       await vectorDB.deleteDocument(id)
 
-      addError({
-        type: "info",
-        title: "Document Removed",
-        message: "Document has been removed from the system",
-      })
     } catch (error) {
       console.error("Error removing document:", error)
       addError({
         type: "error",
-        title: "Removal Failed",
+        title: "Not fully removed",
         message: error instanceof Error ? error.message : "Unknown error",
       })
     }
   }
 
-  const handleClearChat = () => {
-    if (messages.length > 0 && window.confirm("Are you sure you want to clear the chat history?")) {
-      setIsSharedPreview(false)
-      clearMessages()
-    }
+  const handleNewChat = () => {
+    setIsSharedPreview(false)
+    clearMessages()
+    inputRef.current?.focus()
   }
 
-  const handleNewSession = () => {
-    if (window.confirm("Start a new session? This will clear the current chat and documents.")) {
-      setIsSharedPreview(false)
-      clearMessages()
-      clearDocuments()
-      ragEngine.clearDocuments()
-      void persistence.clear()
-      void getImageLibrary().clear()
-      vectorDB.clear().catch((error) => console.error("Failed to clear vector database:", error))
-      setActiveTab("documents")
-    }
-  }
-
-
-  /** Forget everything: saved IndexedDB data plus the documents and chat of this session. */
-  const handleClearSavedData = async () => {
+  /** Forget everything: what is saved in this browser, and the documents and chat of this session. */
+  const handleDeleteEverything = async () => {
     setIsSharedPreview(false)
     await persistence.clear()
     await getImageLibrary().clear()
@@ -685,229 +531,162 @@ export default function QuantumPDFChatbot() {
     clearDocuments()
     clearMessages()
     vectorDB.clear().catch((error) => console.error("Failed to clear vector database:", error))
-    addError({ type: "success", title: "Saved data cleared", message: "Documents and chat history were removed from this browser." })
+    addError({ type: "success", title: "Everything was deleted", message: "Documents, pictures and chat are gone from this browser." })
   }
 
-  const handleTestAI = async (config: AIConfig): Promise<TestConnectionResult> => {
-    try {
-      setModelStatus("loading")
-      const { reembeddedDocuments } = await ragEngine.updateConfig(config)
-      if (reembeddedDocuments > 0) {
-        await syncReembeddedDocuments()
-      }
-      setModelStatus("ready")
-      return { ok: true }
-    } catch (error) {
-      console.error("AI test failed:", error)
-      setModelStatus("error")
-      return { ok: false, error: error instanceof Error ? error.message : "Failed to connect to AI provider" }
-    }
-  }
-
-  const handleTestVectorDB = async (config: VectorDBConfig): Promise<TestConnectionResult> => {
+  const handleTestVectorDB = async (config: VectorDBConfig): Promise<TestResult> => {
     try {
       const testDB = new VectorDatabaseClient(config)
       await testDB.initialize()
       const ok = await testDB.testConnection()
-      return ok ? { ok: true } : { ok: false, error: "Connection test returned false. Check URL, index/collection, and API key." }
+      return ok ? { ok: true } : { ok: false, error: "Check the address, index name and key." }
     } catch (error) {
       console.error("Vector DB test failed:", error)
-      return { ok: false, error: error instanceof Error ? error.message : "Vector DB connection test failed" }
+      return { ok: false, error: error instanceof Error ? error.message : "Unknown error" }
     }
   }
 
-  const handleTabChange = (newTab: string) => {
-    if (newTab !== activeTab) setActiveTab(newTab)
+  /** Open a panel wherever it lives on this screen, then move focus to where the work continues. */
+  const openPanel = (panel: Panel, focusId?: string) => {
+    setActiveTab(panel)
+    setSidebarCollapsed(false)
+    setSidebarOpen(true)
+    // After the panel is shown and no longer inert.
+    if (focusId) setTimeout(() => document.getElementById(focusId)?.focus({ preventScroll: true }), 50)
+  }
+  const wasOpen = useRef(false)
+  useEffect(() => {
+    if (wasOpen.current && !sidebarOpen && isPhone) menuButton.current?.focus()
+    wasOpen.current = sidebarOpen
+  }, [isPhone, sidebarOpen])
+
+  const pickFiles = () => filePicker.current?.click()
+  const addSample = async () => {
+    try {
+      queue.add([await loadSample()])
+    } catch (error) {
+      addError({ type: "error", title: "The sample did not load", message: error instanceof Error ? error.message : "Try again." })
+    }
   }
 
-  const sidebarTabValue = activeTab === "chat" ? "documents" : activeTab
+  const connected = modelStatus === "ready"
+  const statusText = connected ? providerName(aiConfig.provider) : STATUS[modelStatus]
 
   return (
     <ErrorBoundary>
-      {/* h-dvh, not h-screen: on phones 100vh sits behind the browser toolbar and hides the chat input */}
-      <div className="h-dvh overflow-hidden bg-gray-50 flex">
-        {/* First-run product tour */}
-        <OnboardingTour />
-
-        {/* Error Handler */}
-        <ErrorHandler errors={errors} onDismiss={removeError} />
-
-        {/* Mobile menu button */}
-        <Button
-          variant="outline"
-          size="sm"
-          className="fixed top-4 left-4 z-50 lg:hidden border-2 border-black bg-white hover:bg-black hover:text-white"
-          onClick={() => setSidebarOpen(!sidebarOpen)}
-          aria-label="Toggle menu"
+      {/* overflow-clip, not hidden: a hidden box can still be scrolled by focus or scrollIntoView, which would push the header away.
+          h-dvh, not h-screen: on phones 100vh sits behind the browser toolbar and hides the question box */}
+      <div className="relative flex h-dvh overflow-clip bg-white">
+        <a
+          href="#chat-input"
+          onClick={(event) => {
+            event.preventDefault()
+            inputRef.current?.focus()
+          }}
+          className="fixed left-4 top-0 z-[80] -translate-y-full bg-black px-4 py-3 text-sm font-semibold text-white focus:translate-y-3 focus-visible:outline-black"
         >
-          {sidebarOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-        </Button>
+          Skip to the question box
+        </a>
 
-        {/* Sidebar */}
-        <aside
-          className={`
-          fixed lg:sticky inset-y-0 left-0 top-0 z-40
-          ${sidebarCollapsed ? "lg:w-16" : "lg:w-80"}
-          ${sidebarOpen ? "w-full sm:w-80 translate-x-0" : "w-full sm:w-80 -translate-x-full lg:translate-x-0"}
-          transition-all duration-300 ease-in-out
-          bg-white border-r-2 border-black flex flex-col h-dvh shrink-0
-        `}
-        >
-          {/* Sidebar Header (max-lg:pl-16 clears the fixed mobile menu button) */}
-          <div className="p-6 max-lg:pl-16 border-b-2 border-black bg-black text-white">
-            <div className="flex items-center justify-between">
-              {!sidebarCollapsed && (
-                <div className="space-y-1">
-                  <h1 className="font-bold text-xl">QUANTUM PDF</h1>
-                  <p className="text-sm opacity-90">AI Document Analysis</p>
-                </div>
+        <input
+          ref={filePicker}
+          type="file"
+          multiple
+          accept={ACCEPTED_FILES}
+          className="hidden"
+          aria-label="Choose files"
+          onChange={(event) => {
+            queue.add(event.target.files ?? [])
+            event.target.value = "" // so the same file can be chosen again
+          }}
+        />
+
+        <Sidebar
+          count={documents.length}
+          documents={
+            <div className="space-y-8">
+              <h2 className="sr-only">Documents</h2>
+              <DocumentUpload queue={queue} onPick={pickFiles} />
+              <DocumentLibrary
+                documents={documents}
+                onRemove={(id) => void handleRemoveDocument(id)}
+                queued={queue.items.length > 0 && <QueuedFiles queue={queue} />}
+              />
+              {imageTools.images.length > 0 && (
+                <section aria-labelledby="pictures-heading" className="space-y-3">
+                  <h3 id="pictures-heading" className="label-mono">Pictures ({imageTools.images.length})</h3>
+                  <DocumentImages tools={imageTools} />
+                </section>
               )}
+            </div>
+          }
+          setup={
+            <>
+              <h2 className="sr-only">Setup</h2>
+              <SetupPanel
+                engine={ragEngine}
+                onRetry={() => setConnectAttempt((attempt) => attempt + 1)}
+                onTestStore={handleTestVectorDB}
+                onClearSavedData={handleDeleteEverything}
+              />
+            </>
+          }
+        />
+
+        <main inert={isPhone && sidebarOpen} className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b-2 border-black px-4 sm:px-6">
+            <h1 className="sr-only">QuantumPDF</h1>
+            <div className="flex min-w-0 items-center gap-2">
+              <Button
+                ref={menuButton}
+                variant="outline"
+                size="icon"
+                className="lg:hidden"
+                aria-label="Open menu"
+                aria-expanded={sidebarOpen}
+                aria-controls="sidebar"
+                onClick={() => setSidebarOpen(true)}
+              >
+                <Menu />
+              </Button>
               <Button
                 variant="ghost"
-                size="sm"
-                className="hidden lg:flex text-white hover:bg-white/20 p-2"
-                onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-                aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+                className="min-w-0 px-2 sm:-ml-2 max-lg:sm:ml-0"
+                onClick={() => openPanel("settings", "provider-key")}
+                aria-label={`${statusText}${connected ? ` ${aiConfig.model}, connected` : ""}. Open setup`}
               >
-                {sidebarCollapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
+                <span aria-hidden="true" className={`h-3 w-3 shrink-0 border-2 ${modelStatus === "error" ? "border-destructive bg-destructive" : `border-black ${connected ? "bg-black" : ""}`}`} />
+                <span className="truncate">{statusText}</span>{" "}
+                {connected && <span className="truncate font-normal text-gray-600 max-md:hidden">{aiConfig.model}</span>}
               </Button>
             </div>
-          </div>
-
-          {/* Sidebar Content */}
-          <div className="flex-1 min-h-0 overflow-auto">
-            {!sidebarCollapsed ? (
-              <Tabs value={sidebarTabValue} onValueChange={handleTabChange} className="h-full flex flex-col">
-                <TabsList className="grid w-auto h-auto grid-cols-3 m-4 p-0 gap-0 rounded-none border-2 border-black bg-white">
-                  <TabsTrigger
-                    value="documents"
-                    data-tour="tab-documents"
-                    className={SIDEBAR_TAB_CLASS}
-                  >
-                    <FileText className="w-4 h-4" />
-                    <span>Docs</span>
-                    {documents.length > 0 && (
-                      <span className="font-mono text-[10px] leading-none px-1 py-0.5 border border-current">{documents.length}</span>
-                    )}
-                  </TabsTrigger>
-                  <TabsTrigger value="settings" data-tour="tab-settings" className={`${SIDEBAR_TAB_CLASS} border-x-2 border-black`}>
-                    <Settings className="w-4 h-4" />
-                    <span>Setup</span>
-                  </TabsTrigger>
-                  <TabsTrigger value="status" className={SIDEBAR_TAB_CLASS}>
-                    <Activity className="w-4 h-4" />
-                    <span>Status</span>
-                  </TabsTrigger>
-                </TabsList>
-
-                <div className="flex-1 min-h-0 overflow-auto">
-                  <TabsContent value="documents" className="h-full m-0 px-4 pb-4 overflow-auto">
-                    <div className="space-y-6">
-                      <section className="space-y-3">
-                        <h2 className={SIDEBAR_HEADING_CLASS}>Upload</h2>
-                        <UnifiedPDFProcessor onDocumentProcessed={handleDocumentUpload} />
-                      </section>
-                      <section className="space-y-3">
-                        <h2 className={SIDEBAR_HEADING_CLASS}>Library</h2>
-                        <DocumentLibrary documents={documents} onRemoveDocument={handleRemoveDocument} />
-                      </section>
-                      {imageTools.images.length > 0 && (
-                        <section className="space-y-3">
-                          <h2 className={SIDEBAR_HEADING_CLASS}>Pictures ({imageTools.images.length})</h2>
-                          <DocumentImages tools={imageTools} />
-                        </section>
-                      )}
-                    </div>
-                  </TabsContent>
-
-                  <TabsContent value="settings" className="h-full m-0 px-4 pb-4 overflow-auto">
-                    <UnifiedConfiguration
-                      onTestAI={handleTestAI}
-                      onTestVectorDB={handleTestVectorDB}
-                      onClearSavedData={handleClearSavedData}
-                    />
-                  </TabsContent>
-
-                  <TabsContent value="status" className="h-full m-0 px-4 pb-4 overflow-auto">
-                    <section className="space-y-3">
-                      <h2 className={SIDEBAR_HEADING_CLASS}>System Monitor</h2>
-                      <SystemStatus
-                        modelStatus={modelStatus}
-                        apiConfig={aiConfig}
-                        vectorDBConfig={vectorDBConfig}
-                        documents={documents}
-                        messages={messages}
-                        ragEngine={ragEngine ? ragEngine.getStatus() : {}}
-                      />
-                    </section>
-                  </TabsContent>
-                </div>
-              </Tabs>
-            ) : (
-              // Collapsed sidebar
-              <div className="p-4 space-y-4">
-                <Button
-                  variant={sidebarTabValue === "documents" ? "default" : "outline"}
-                  size="sm"
-                  data-tour="tab-documents"
-                  className="w-full justify-center p-3"
-                  onClick={() => handleTabChange("documents")}
-                  aria-label="Documents"
-                >
-                  <FileText className="w-4 h-4" />
-                </Button>
-                <Button
-                  variant={sidebarTabValue === "settings" ? "default" : "outline"}
-                  size="sm"
-                  data-tour="tab-settings"
-                  className="w-full justify-center p-3"
-                  onClick={() => handleTabChange("settings")}
-                  aria-label="Settings"
-                >
-                  <Settings className="w-4 h-4" />
-                </Button>
-                <Button
-                  variant={sidebarTabValue === "status" ? "default" : "outline"}
-                  size="sm"
-                  className="w-full justify-center p-3"
-                  onClick={() => handleTabChange("status")}
-                  aria-label="Status"
-                >
-                  <Activity className="w-4 h-4" />
-                </Button>
-              </div>
-            )}
-          </div>
-        </aside>
-
-        {/* Overlay for mobile */}
-          <div
-          className={`fixed inset-0 bg-black/50 z-30 lg:hidden transition-opacity ${sidebarOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
-            onClick={() => setSidebarOpen(false)}
-            aria-hidden="true"
-          />
-
-        {/* Main Content */}
-        <main className="flex-1 flex flex-col min-w-0 min-h-0">
-          <div className="flex-1 min-h-0 bg-white">
-            <ChatInterface
-              messages={messages}
-              onSendMessage={handleSendMessage}
-                onStop={handleStop}
-              onAddMessage={addMessage}
-              onClearChat={handleClearChat}
-              onNewSession={handleNewSession}
-              isProcessing={isProcessing}
-              disabled={!isChatReady}
-              canDirectChat={modelStatus === "ready"}
-              ragEngine={ragEngine}
-              documentContext={documents.map(d => d.chunks?.join('\n') || '').join('\n\n')}
-              aiClient={modelStatus === 'ready' ? new AIClient(aiConfig) : undefined}
-              embeddingStatus={embeddingStatus}
-              isRestoring={!sessionRestored}
+            <ChatActions
+              answering={isProcessing}
+              onNewChat={handleNewChat}
+              onStartOver={() => void handleDeleteEverything()}
+              onSelectQuestion={(question) => {
+                setInput(question)
+                inputRef.current?.focus()
+              }}
             />
-          </div>
+          </header>
+          <ChatInterface
+            input={input}
+            setInput={setInput}
+            inputRef={inputRef}
+            restoring={!sessionRestored}
+            queue={queue}
+            onAsk={(question, options) => void handleSendMessage(question, options)}
+            onStop={handleStop}
+            onConnect={() => openPanel("settings", "provider-key")}
+            onPickFiles={pickFiles}
+            onSample={() => void addSample()}
+          />
         </main>
+
+        <DropZone onFiles={queue.add} />
+        <Notifications />
+        <ConfirmHost />
       </div>
     </ErrorBoundary>
   )

@@ -157,6 +157,8 @@ interface AppState {
   // UI state
   isProcessing: boolean
   modelStatus: "loading" | "ready" | "error" | "config"
+  /** Why the provider could not be reached; set while modelStatus is "error". */
+  modelError: string
   activeTab: string
   sidebarOpen: boolean
   sidebarCollapsed: boolean
@@ -185,7 +187,7 @@ interface AppState {
   setAIConfig: (config: AIConfig) => void
   setVectorDBConfig: (config: VectorDBConfig) => void
   setIsProcessing: (processing: boolean) => void
-  setModelStatus: (status: "loading" | "ready" | "error" | "config") => void
+  setModelStatus: (status: "loading" | "ready" | "error" | "config", error?: string) => void
   setActiveTab: (tab: string) => void
   setSidebarOpen: (open: boolean) => void
   setSidebarCollapsed: (collapsed: boolean) => void
@@ -216,6 +218,7 @@ export const useAppStore = create<AppState>()(
       },
       isProcessing: false,
       modelStatus: "config",
+      modelError: "",
       activeTab: "settings",
       sidebarOpen: false,
       sidebarCollapsed: false,
@@ -284,7 +287,7 @@ export const useAppStore = create<AppState>()(
       },
       setVectorDBConfig: (config) => set({ vectorDBConfig: config }),
       setIsProcessing: (processing) => set({ isProcessing: processing }),
-      setModelStatus: (status) => set({ modelStatus: status }),
+      setModelStatus: (modelStatus, modelError = "") => set({ modelStatus, modelError }),
       setActiveTab: (tab) => set({ activeTab: tab }),
       setSidebarOpen: (open) => set({ sidebarOpen: open }),
       setSidebarCollapsed: (collapsed) => set({ sidebarCollapsed: collapsed }),

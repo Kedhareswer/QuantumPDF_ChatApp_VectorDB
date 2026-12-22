@@ -1,7 +1,6 @@
 "use client"
 
 import { Input } from "@/components/ui/input"
-import { Label } from "@/components/ui/label"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { supportsEmbeddings, type AIProvider, type EmbeddingConfig } from "@/lib/ai-client"
 import { useAppStore } from "@/lib/store"
@@ -28,18 +27,18 @@ export function EmbeddingSettings() {
   const needsKey = isRemote && embedding.provider !== aiConfig.provider
 
   return (
-    <div className="space-y-3 border-t pt-4">
-      <Label htmlFor="embedding-provider" className="text-sm font-medium">Document search (embeddings)</Label>
+    <div className="space-y-2">
+      <label htmlFor="embedding-provider" className="block text-sm font-medium">Document search (embeddings)</label>
       <Select
         value={embedding?.provider ?? SAME}
         onValueChange={(value) => update(value === SAME ? undefined : { provider: value as EmbeddingConfig["provider"] })}
       >
-        <SelectTrigger id="embedding-provider" className="border-2 border-black">
+        <SelectTrigger id="embedding-provider">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={SAME}>
-            {supportsEmbeddings(aiConfig.provider) ? "Same as the answering provider" : "Automatic (keyword search in this browser)"}
+            {supportsEmbeddings(aiConfig.provider) ? "Same as the answering provider" : "Automatic (keyword search)"}
           </SelectItem>
           <SelectItem value="local">Keyword search in this browser</SelectItem>
           {CHOICES.map(([id, name]) => (
@@ -55,7 +54,6 @@ export function EmbeddingSettings() {
           value={embedding.apiKey ?? ""}
           onChange={(e) => update({ ...embedding, apiKey: e.target.value })}
           placeholder={embedding.provider === "huggingface" ? "Embedding API key (optional)" : "Embedding API key"}
-          className="border-2 border-black"
         />
       )}
       {isRemote && (
@@ -64,7 +62,6 @@ export function EmbeddingSettings() {
           value={embedding.model ?? ""}
           onChange={(e) => update({ ...embedding, model: e.target.value })}
           placeholder="Model (blank = recommended)"
-          className="border-2 border-black"
         />
       )}
       <p className="text-xs text-gray-600">

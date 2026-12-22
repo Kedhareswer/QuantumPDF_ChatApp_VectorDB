@@ -26,14 +26,13 @@ async function openWithDocument(page: Page) {
   await seedSavedSettings(page)
   const seen = await stubGroq(page, reply)
   await page.goto("/")
-  await page.getByPlaceholder("Enter your API key").first().fill("gsk_e2e_test_key")
+  await page.getByLabel("API key", { exact: true }).fill("gsk_e2e_test_key")
   await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0)
   await page.locator('[data-tour="tab-documents"]').first().click()
   await page.locator('input[type="file"]').setInputFiles({
     name: "policy.pdf", mimeType: "application/pdf", buffer: buildPdf(["Refunds are paid within 14 days of the request."]),
   })
-  await page.getByRole("button", { name: "Process Document" }).click()
-  await expect(page.getByText("Document Added").first()).toBeVisible({ timeout: 60_000 })
+  await expect(page.getByText(/ added$/).first()).toBeVisible({ timeout: 60_000 })
   return seen
 }
 

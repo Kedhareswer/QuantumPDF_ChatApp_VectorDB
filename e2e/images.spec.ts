@@ -40,7 +40,7 @@ test("a picture can be read, described, searched, shown to the model and removed
   await seedSavedSettings(page)
   const seen = await stubGroq(page, reply)
   await page.goto("/")
-  await page.getByPlaceholder("Enter your API key").first().fill("gsk_e2e_test_key")
+  await page.getByLabel("API key", { exact: true }).fill("gsk_e2e_test_key")
   await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0)
 
   await page.getByRole("tab", { name: "Pipeline" }).click()
@@ -48,8 +48,7 @@ test("a picture can be read, described, searched, shown to the model and removed
 
   await page.locator('[data-tour="tab-documents"]').first().click()
   await page.locator('input[type="file"]').setInputFiles({ name: "chart.png", mimeType: "image/png", buffer: await drawChart(page) })
-  await page.getByRole("button", { name: "Process Document" }).click()
-  await expect(page.getByText("Document Added").first()).toBeVisible({ timeout: 90_000 })
+  await expect(page.getByText(/ added$/).first()).toBeVisible({ timeout: 90_000 })
   await expect(page.getByText("Pictures (1)")).toBeVisible()
 
   // Nothing is sent until the user asks for it.
@@ -61,7 +60,7 @@ test("a picture can be read, described, searched, shown to the model and removed
   await page.locator("#chat-input").fill("Which region had the most revenue?")
   await page.getByRole("button", { name: "Send message" }).click()
   await expect(page.getByText("South had the most revenue, 340").first()).toBeVisible({ timeout: 60_000 })
-  await expect(page.getByText(/Grounded: 100%/).first()).toBeVisible()
+  await expect(page.getByText(/^Fact check: 1 of 1 claims supported/).first()).toBeVisible()
 
   const draft = seen.find((r) => textOf(r.messages.at(-1)?.content).includes("<sources>") && !textOf(r.messages[0].content).includes("fact-checker"))!
   const check = seen.find((r) => textOf(r.messages[0].content).includes("fact-checker"))!
@@ -84,8 +83,9 @@ test("a picture can be read, described, searched, shown to the model and removed
   await expect(page.getByText("Pictures (1)")).toBeVisible()
   await expect(page.getByText("Related pictures")).toBeVisible()
 
-  page.on("dialog", (dialog) => void dialog.accept())
-  await page.getByRole("button", { name: /Remove|Delete/ }).last().click()
+  await page.getByRole("button", { name: "Actions for chart.png" }).click()
+  await page.getByRole("menuitem", { name: "Remove" }).click()
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove" }).click()
   await expect(page.getByText("Pictures (1)")).toHaveCount(0)
   const left = await page.evaluate(
     () =>
@@ -106,14 +106,13 @@ test("a model that refuses pictures still answers from text", async ({ page }) =
     imagesIn(request).length > 0 ? { status: 400, message: "This model does not support image input" } : reply(request),
   )
   await page.goto("/")
-  await page.getByPlaceholder("Enter your API key").first().fill("gsk_e2e_test_key")
+  await page.getByLabel("API key", { exact: true }).fill("gsk_e2e_test_key")
   await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0)
   await page.getByRole("tab", { name: "Pipeline" }).click()
   await page.getByRole("switch", { name: /Show pictures to the model/ }).click()
   await page.locator('[data-tour="tab-documents"]').first().click()
   await page.locator('input[type="file"]').setInputFiles({ name: "chart.png", mimeType: "image/png", buffer: await drawChart(page) })
-  await page.getByRole("button", { name: "Process Document" }).click()
-  await expect(page.getByText("Document Added").first()).toBeVisible({ timeout: 90_000 })
+  await expect(page.getByText(/ added$/).first()).toBeVisible({ timeout: 90_000 })
   await page.locator("#chat-input").fill("Which region had the most revenue?")
   await page.getByRole("button", { name: "Send message" }).click()
   await expect(page.getByText("South had the most revenue, 340").first()).toBeVisible({ timeout: 60_000 })
@@ -123,7 +122,7 @@ test("a scanned PDF is read with OCR and its picture is extracted", async ({ pag
   await seedSavedSettings(page)
   const seen = await stubGroq(page, reply)
   await page.goto("/")
-  await page.getByPlaceholder("Enter your API key").first().fill("gsk_e2e_test_key")
+  await page.getByLabel("API key", { exact: true }).fill("gsk_e2e_test_key")
   await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0)
   await page.locator('[data-tour="tab-documents"]').first().click()
 
@@ -143,9 +142,7 @@ test("a scanned PDF is read with OCR and its picture is extracted", async ({ pag
     mimeType: "application/pdf",
     buffer: Buffer.from(jpegToPdf(new Uint8Array(Buffer.from(jpeg, "base64")), 1000, 700)),
   })
-  await page.getByRole("switch", { name: "Enable OCR fallback" }).click()
-  await page.getByRole("button", { name: "Process Document" }).click()
-  await expect(page.getByText("Document Added").first()).toBeVisible({ timeout: 90_000 })
+  await expect(page.getByText(/ added$/).first()).toBeVisible({ timeout: 90_000 })
   await expect(page.getByText("Pictures (1)")).toBeVisible()
   await expect(page.getByRole("button", { name: "Open picture: Picture on page 1" })).toBeVisible()
 
