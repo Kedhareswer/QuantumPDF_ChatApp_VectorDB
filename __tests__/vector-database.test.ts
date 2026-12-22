@@ -4,44 +4,19 @@ import type { VectorDocument } from "@/lib/vector-database-types"
 const pinecone = vi.hoisted(() => ({
   upsert: vi.fn<(options: { records: Array<{ metadata: { timestamp: string } }> }) => Promise<void>>(async () => {}),
   query: vi.fn(async () => ({ matches: [{ id: "d_0", score: 0.9, metadata: { content: "hello", documentId: "d", chunkIndex: 0 } }] })),
-  describeIndexStats: vi.fn(async () => ({ dimension: 3 })),
-  createIndex: vi.fn(async () => {}),
+  describe: vi.fn(async () => ({ dimension: 3, host: "docs-abc.svc.pinecone.io" })),
+  create: vi.fn(async () => {}),
 }))
 vi.mock("@pinecone-database/pinecone", () => ({
   Pinecone: class {
     index() {
-      return { upsert: pinecone.upsert, query: pinecone.query, describeIndexStats: pinecone.describeIndexStats }
+      return { upsert: pinecone.upsert, query: pinecone.query, }
     }
-    createIndex = pinecone.createIndex
+    indexes = { describe: pinecone.describe, create: pinecone.create }
   },
 }))
 
-const weaviate = vi.hoisted(() => ({ withObjects: vi.fn(), connection: vi.fn() }))
-vi.mock("weaviate-ts-client", () => {
-  const batcher = {
-    withObjects: (...objects: unknown[]) => {
-      weaviate.withObjects(objects)
-      return { do: async () => objects.map(() => ({ result: {} })) }
-    },
-  }
-  return {
-    default: {
-      client: (params: unknown) => {
-        weaviate.connection(params)
-        return {
-          schema: { getter: () => ({ do: async () => ({ classes: [{ class: "Document" }] }) }) },
-          batch: { objectsBatcher: () => batcher },
-        }
-      },
-    },
-    ApiKey: class {
-      constructor(public key: string) {}
-    },
-    generateUuid5: (id: string) => `uuid-for-${id}`,
-  }
-})
-
-import { createVectorDatabase, parseWeaviateUrl } from "@/lib/vector-database"
+import { createVectorDatabase, parseWeaviateUrl, weaviateId } from "@/lib/vector-database"
 import { VectorDatabaseClient } from "@/lib/vector-database-client"
 
 const docs = (n: number, dim = 3): VectorDocument[] =>
@@ -70,6 +45,17 @@ describe("Pinecone adapter", () => {
     await expect(db.addDocuments(docs(1, 5))).rejects.toThrow(/dimension 3/)
   })
 
+  it("reports a rejected key instead of acting as if the index were empty", async () => {
+    pinecone.describe.mockRejectedValueOnce(Object.assign(new Error("Invalid API key"), { name: "PineconeAuthorizationError" }))
+    await expect(createVectorDatabase({ provider: "pinecone", apiKey: "bad" }).initialize()).rejects.toThrow(/Invalid API key/)
+  })
+
+  it("creates a missing index with the size of the first vector", async () => {
+    pinecone.describe.mockRejectedValueOnce(Object.assign(new Error("nope"), { name: "PineconeNotFoundError" }))
+    await createVectorDatabase({ provider: "pinecone", apiKey: "k" }).addDocuments(docs(1))
+    expect(pinecone.create).toHaveBeenCalledWith(expect.objectContaining({ dimension: 3, metric: "cosine" }))
+  })
+
   it("translates documentIds into a metadata $in filter", async () => {
     const db = createVectorDatabase({ provider: "pinecone", apiKey: "k" })
     const hits = await db.search("", [0.1, 0.1, 0.1], { mode: "semantic", limit: 5, documentIds: ["d"] })
@@ -86,14 +72,38 @@ describe("Weaviate adapter", () => {
     expect(parseWeaviateUrl("my-cluster.weaviate.network")).toEqual({ scheme: "https", host: "my-cluster.weaviate.network" })
   })
 
-  it("batch-inserts objects with deterministic UUIDs and our vectors", async () => {
-    const db = createVectorDatabase({ provider: "weaviate", url: "https://xyz.weaviate.cloud", apiKey: "secret" })
-    await db.addDocuments(docs(150))
-    expect(weaviate.withObjects).toHaveBeenCalledTimes(2)
-    const firstBatch = weaviate.withObjects.mock.calls[0][0] as Array<{ id: string; class: string; vector: number[] }>
-    expect(firstBatch).toHaveLength(100)
-    expect(firstBatch[0]).toMatchObject({ id: "uuid-for-d_0", class: "Document", vector: [0.1, 0.1, 0.1] })
-    expect(weaviate.connection).toHaveBeenCalledWith(expect.objectContaining({ scheme: "https", host: "xyz.weaviate.cloud" }))
+  function stubWeaviate() {
+    const requests: Array<{ url: string; init: RequestInit; body: any }> = [] // eslint-disable-line @typescript-eslint/no-explicit-any
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      requests.push({ url, init, body: init.body ? JSON.parse(String(init.body)) : undefined })
+      if (url.endsWith("/schema")) return Response.json({ classes: [{ class: "Document" }] })
+      if (url.endsWith("/graphql")) {
+        return Response.json({ data: { Get: { Document: [{ content: "c", documentId: "d", chunkIndex: 2, _additional: { id: "u", distance: 0.25 } }] } } })
+      }
+      return Response.json([])
+    })
+    return requests
+  }
+  const weaviate = () => createVectorDatabase({ provider: "weaviate", url: "https://xyz.weaviate.cloud", apiKey: "secret" })
+
+  it("batch-inserts objects with stable ids and our vectors", async () => {
+    const requests = stubWeaviate()
+    await weaviate().addDocuments(docs(150))
+    const batches = requests.filter((r) => r.url === "https://xyz.weaviate.cloud/v1/batch/objects")
+    expect(batches.map((r) => r.body.objects.length)).toEqual([100, 50])
+    expect(batches[0].body.objects[0]).toMatchObject({ id: weaviateId("d_0"), class: "Document", vector: [0.1, 0.1, 0.1] })
+    expect(batches[0].init).toMatchObject({ redirect: "error", headers: { Authorization: "Bearer secret" } })
+    // The id the previous client produced, so existing collections are overwritten, not duplicated.
+    expect(weaviateId("doc_0")).toBe("f7991700-86e4-576a-8450-8901f868e1ab")
+    vi.unstubAllGlobals()
+  })
+
+  it("keeps user text inside the query string and turns distance into a score", async () => {
+    const requests = stubWeaviate()
+    const hits = await weaviate().search("", [0.1], { mode: "semantic", limit: 5, documentIds: ['a" }'] })
+    expect(hits[0]).toMatchObject({ id: "u", score: 0.75, metadata: { documentId: "d", chunkIndex: 2 } })
+    expect(requests.at(-1)?.body.query).toContain('valueText: "a\\" }"')
+    vi.unstubAllGlobals()
   })
 })
 

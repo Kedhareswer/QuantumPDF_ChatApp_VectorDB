@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import { logger } from "./logger"
 import { calculateKeywordScore, enhancedKeywordSimilarity } from "./keyword-scoring"
 import type { SearchOptions, SearchResult, VectorDBConfig, VectorDocument } from "./vector-database-types"
@@ -25,6 +26,33 @@ export abstract class VectorDatabase {
       throw new Error("Vector database configuration is required")
     }
   }
+}
+
+/**
+ * How much meaning and exact words count in a hybrid score. Quoted phrases,
+ * numbers, acronyms and very short queries lean on words; "how", "why" and
+ * "compare" questions lean on meaning.
+ */
+function adaptiveHybridWeights(query: string): { semantic: number; keyword: number } {
+  const keywordPatterns = [
+    /\b(exact|specific|definition|meaning|what is)\b/i,
+    /\b(article|section|clause|paragraph|page)\s*\d+/i,
+    /\b\d+\.?\d*\s*(%|percent)/i,
+    /"[^"]+"/,
+    /\b[A-Z]{2,}\b/,
+  ]
+  const semanticPatterns = [
+    /\b(explain|describe|summarize|overview|concept)\b/i,
+    /\b(how|why|what happens|relationship)\b/i,
+    /\b(compare|contrast|difference|similar)\b/i,
+    /\b(main|key|important|significant)\b/i,
+  ]
+  const words = query.split(/\s+/).length
+  const count = (patterns: RegExp[]) => patterns.filter((pattern) => pattern.test(query)).length * 0.1
+  const lean = count(semanticPatterns) + (words > 10 ? 0.1 : 0) - count(keywordPatterns) - (words <= 3 ? 0.15 : 0)
+  const semantic = Math.max(0.3, Math.min(0.8, 0.55 + lean))
+  const keyword = Math.max(0.2, Math.min(0.7, 0.45 - lean))
+  return { semantic: semantic / (semantic + keyword), keyword: keyword / (semantic + keyword) }
 }
 
 import type { Pinecone as PineconeClient, Index as PineconeIndex } from "@pinecone-database/pinecone"
@@ -55,12 +83,11 @@ class PineconeDatabase extends VectorDatabase {
       })
 
       try {
-        this.index = this.pinecone.index(this.indexName)
-        const stats = await this.index.describeIndexStats()
-        this.indexDimension = stats.dimension ?? null
-      } catch {
-        // Index doesn't exist yet. It is created on the first upsert, when the
-        // real embedding dimension is known (it differs per embedding model).
+        await this.openIndex()
+      } catch (error) {
+        // Only "not found" is fine: the index is then created on the first upsert,
+        // when the real embedding dimension is known. A wrong key must be reported.
+        if (!(error instanceof Error && error.name === "PineconeNotFoundError")) throw error
         this.index = null
         this.indexDimension = null
       }
@@ -73,10 +100,17 @@ class PineconeDatabase extends VectorDatabase {
     }
   }
 
+  private async openIndex(): Promise<void> {
+    const { host, dimension } = await this.pinecone.indexes.describe(this.indexName)
+    // The Pinecone Local emulator has no TLS; the client assumes https.
+    this.index = this.pinecone.index({ host: /^localhost(:|$)/.test(host) ? `http://${host}` : host })
+    this.indexDimension = dimension ?? null
+  }
+
   private async ensureIndex(dimension: number): Promise<PineconeIndex> {
     if (!this.index) {
       logger.debug(`Creating Pinecone index: ${this.indexName} (dimension ${dimension})`)
-      await this.pinecone.createIndex({
+      await this.pinecone.indexes.create({
         name: this.indexName,
         dimension,
         metric: "cosine",
@@ -84,9 +118,9 @@ class PineconeDatabase extends VectorDatabase {
         waitUntilReady: true,
         suppressConflicts: true,
       })
-      this.index = this.pinecone.index(this.indexName)
-      this.indexDimension = dimension
+      await this.openIndex()
     }
+    if (!this.index) throw new Error(`Pinecone index "${this.indexName}" is not available`)
     if (this.indexDimension && this.indexDimension !== dimension) {
       throw new Error(
         `Pinecone index "${this.indexName}" has dimension ${this.indexDimension}, but the current embedding model produces ${dimension}. ` +
@@ -145,8 +179,7 @@ class PineconeDatabase extends VectorDatabase {
     }
 
     const filter = options.documentIds?.length
-      ? { documentId: { $in: options.documentIds } }
-      : options.filters
+      ? { documentId: { $in: options.documentIds } } : undefined
     // Keyword/hybrid re-score a wider pool locally (Pinecone has no text search).
     const topK = options.mode === "semantic" ? limit : Math.min(1000, limit * (options.mode === "keyword" ? 10 : 5))
 
@@ -172,7 +205,7 @@ class PineconeDatabase extends VectorDatabase {
           .map((m) => ({ id: m.id, content: m.content, score: m.semanticScore, metadata: { ...m.metadata, searchMode: "semantic" } }))
       }
 
-      const weights = this.getAdaptiveHybridWeights(query)
+      const weights = adaptiveHybridWeights(query)
       return matches
         .map((m) => {
           const keywordScore = calculateKeywordScore(query, m.content)
@@ -193,67 +226,6 @@ class PineconeDatabase extends VectorDatabase {
       console.error("Failed to search Pinecone:", error)
       throw error
     }
-  }
-
-  /**
-   * Get adaptive hybrid search weights based on query characteristics
-   * - Technical/exact queries → higher keyword weight
-   * - Conceptual/semantic queries → higher semantic weight
-   */
-  private getAdaptiveHybridWeights(query: string): { semantic: number; keyword: number } {
-    const queryLower = query.toLowerCase()
-    
-    // Patterns that suggest keyword-heavy search
-    const keywordPatterns = [
-      /\b(exact|specific|definition|meaning|what is)\b/i,
-      /\b(article|section|clause|paragraph|page)\s*\d+/i,
-      /\b\d+\.?\d*\s*(%|percent)/i,
-      /"[^"]+"/i, // Quoted phrases
-      /\b[A-Z]{2,}\b/, // Acronyms
-    ]
-    
-    // Patterns that suggest semantic-heavy search  
-    const semanticPatterns = [
-      /\b(explain|describe|summarize|overview|concept)\b/i,
-      /\b(how|why|what happens|relationship)\b/i,
-      /\b(compare|contrast|difference|similar)\b/i,
-      /\b(main|key|important|significant)\b/i,
-    ]
-    
-    let keywordBoost = 0
-    let semanticBoost = 0
-    
-    for (const pattern of keywordPatterns) {
-      if (pattern.test(query)) keywordBoost += 0.1
-    }
-    
-    for (const pattern of semanticPatterns) {
-      if (pattern.test(queryLower)) semanticBoost += 0.1
-    }
-    
-    // Short queries (1-3 words) benefit more from keyword matching
-    const wordCount = query.split(/\s+/).length
-    if (wordCount <= 3) keywordBoost += 0.15
-    
-    // Very long queries benefit from semantic understanding
-    if (wordCount > 10) semanticBoost += 0.1
-    
-    // Calculate final weights (base: 55% semantic, 45% keyword)
-    let semanticWeight = 0.55 + semanticBoost - keywordBoost
-    let keywordWeight = 0.45 + keywordBoost - semanticBoost
-    
-    // Clamp weights
-    semanticWeight = Math.max(0.3, Math.min(0.8, semanticWeight))
-    keywordWeight = Math.max(0.2, Math.min(0.7, keywordWeight))
-    
-    // Normalize to sum to 1
-    const total = semanticWeight + keywordWeight
-    semanticWeight /= total
-    keywordWeight /= total
-    
-    logger.debug(`Adaptive weights for "${query.substring(0, 30)}...": semantic=${semanticWeight.toFixed(2)}, keyword=${keywordWeight.toFixed(2)}`)
-    
-    return { semantic: semanticWeight, keyword: keywordWeight }
   }
 
   async deleteDocument(documentId: string): Promise<void> {
@@ -296,7 +268,7 @@ class PineconeDatabase extends VectorDatabase {
 
       const { Pinecone } = await import("@pinecone-database/pinecone")
       const testClient = new Pinecone({ apiKey: this.config.apiKey })
-      await testClient.listIndexes()
+      await testClient.indexes.list()
       return true
     } catch (error) {
       console.error("Pinecone connection test failed:", error)
@@ -304,8 +276,6 @@ class PineconeDatabase extends VectorDatabase {
     }
   }
 }
-
-import type { WeaviateClient, WeaviateObject, WhereFilter } from "weaviate-ts-client"
 
 /** "https://host:port" | "host:port" -> client connection params (http for localhost). */
 export function parseWeaviateUrl(url: string | undefined): { scheme: string; host: string } {
@@ -323,55 +293,68 @@ interface WeaviateHit {
   _additional?: { id?: string; distance?: number; score?: string | number }
 }
 
-class WeaviateDatabase extends VectorDatabase {
-  private client!: WeaviateClient
-  private uuid5!: (identifier: string | number, namespace?: string) => string
+/** Weaviate object ids are UUIDs: a version 5 one from the chunk id, so re-uploads overwrite. */
+export function weaviateId(id: string): string {
+  const dnsNamespace = Buffer.from("6ba7b8109dad11d180b400c04fd430c8", "hex")
+  const hash = createHash("sha1").update(dnsNamespace).update(id).digest()
+  hash[6] = (hash[6] & 0x0f) | 0x50
+  hash[8] = (hash[8] & 0x3f) | 0x80
+  return hash.toString("hex", 0, 16).replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5")
+}
 
+/**
+ * Talks to Weaviate's REST and GraphQL API directly. The current official client
+ * needs a second, gRPC port, which many self-hosted servers do not expose; the
+ * older client that did not is no longer maintained.
+ */
+class WeaviateDatabase extends VectorDatabase {
   /** Weaviate class names must start with an upper-case letter. */
   private get className(): string {
     const raw = (this.config.collection || "Document").replace(/[^A-Za-z0-9_]/g, "")
     return raw.charAt(0).toUpperCase() + raw.slice(1)
   }
 
-  private documentFilter(documentIds: string[]): WhereFilter {
-    const operands: WhereFilter[] = documentIds.map((id) => ({ path: ["documentId"], operator: "Equal", valueText: id }))
-    return operands.length === 1 ? operands[0] : { operator: "Or", operands }
+  private async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const { scheme, host } = parseWeaviateUrl(this.config.url)
+    const response = await fetch(`${scheme}://${host}/v1/${path}`, {
+      method,
+      headers: {
+        "Content-Type": "application/json",
+        ...(this.config.apiKey ? { Authorization: `Bearer ${this.config.apiKey}` } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      // A redirect could lead to an address the route's private-network check never saw.
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    })
+    const text = await response.text()
+    if (!response.ok) throw new Error(`Weaviate request failed (HTTP ${response.status}): ${text.slice(0, 300)}`)
+    return (text ? JSON.parse(text) : undefined) as T
   }
 
   async initialize(): Promise<void> {
     try {
-      const weaviateModule = await import("weaviate-ts-client")
-      this.uuid5 = weaviateModule.generateUuid5
-      this.client = weaviateModule.default.client({
-        ...parseWeaviateUrl(this.config.url),
-        ...(this.config.apiKey ? { apiKey: new weaviateModule.ApiKey(this.config.apiKey) } : {}),
-      })
-
-      const existing = await this.client.schema.getter().do()
+      const existing = await this.request<{ classes?: Array<{ class?: string }> }>("GET", "schema")
       if (!existing.classes?.some((cls) => cls.class === this.className)) {
         logger.debug(`Creating Weaviate class '${this.className}'...`)
         try {
-          await this.client.schema
-            .classCreator()
-            .withClass({
-              class: this.className,
-              // The app supplies its own embeddings; no server-side vectorizer.
-              vectorizer: "none",
-              properties: [
-                { name: "content", dataType: ["text"] },
-                { name: "source", dataType: ["text"] },
-                // Exact-match ids, not word-tokenized
-                { name: "documentId", dataType: ["text"], tokenization: "field" },
-                { name: "chunkIndex", dataType: ["int"] },
-              ],
-            })
-            .do()
+          await this.request("POST", "schema", {
+            class: this.className,
+            // The app supplies its own embeddings; no server-side vectorizer.
+            vectorizer: "none",
+            properties: [
+              { name: "content", dataType: ["text"] },
+              { name: "source", dataType: ["text"] },
+              // Exact-match ids, not word-tokenized
+              { name: "documentId", dataType: ["text"], tokenization: "field" },
+              { name: "chunkIndex", dataType: ["int"] },
+            ],
+          })
         } catch (createError) {
           // Another request may have created it concurrently.
           if (!(createError instanceof Error && /already exists/i.test(createError.message))) throw createError
         }
       }
-
       this.isInitialized = true
     } catch (error) {
       console.error("Failed to initialize Weaviate:", error)
@@ -383,10 +366,9 @@ class WeaviateDatabase extends VectorDatabase {
     if (!this.isInitialized) await this.initialize()
     try {
       for (let i = 0; i < documents.length; i += 100) {
-        const objects: WeaviateObject[] = documents.slice(i, i + 100).map((doc) => ({
+        const objects = documents.slice(i, i + 100).map((doc) => ({
           class: this.className,
-          // Weaviate requires UUIDs; derive a stable one so re-uploads overwrite.
-          id: this.uuid5(doc.id),
+          id: weaviateId(doc.id),
           properties: {
             content: doc.content,
             source: doc.metadata.source,
@@ -395,7 +377,9 @@ class WeaviateDatabase extends VectorDatabase {
           },
           vector: doc.embedding,
         }))
-        const results = await this.client.batch.objectsBatcher().withObjects(...objects).do()
+        const results = await this.request<Array<{ result?: { errors?: { error?: Array<{ message?: string }> } } }>>(
+          "POST", "batch/objects", { objects },
+        )
         const failed = results.flatMap((r) => r.result?.errors?.error ?? []).map((e) => e.message).filter(Boolean)
         if (failed.length > 0) throw new Error(`Weaviate rejected ${failed.length} object(s): ${failed[0]}`)
       }
@@ -409,29 +393,33 @@ class WeaviateDatabase extends VectorDatabase {
     if (!this.isInitialized) await this.initialize()
     try {
       const hasEmbedding = Array.isArray(embedding) && embedding.length > 0
-      let search = this.client.graphql
-        .get()
-        .withClassName(this.className)
-        .withFields("content source documentId chunkIndex _additional { id distance score }")
-        .withLimit(options.limit || 10)
+      if (options.mode === "semantic" && !hasEmbedding) return []
 
-      if (options.documentIds?.length) search = search.withWhere(this.documentFilter(options.documentIds))
-      else if (options.filters) search = search.withWhere(options.filters as WhereFilter)
-
-      // nearVector and bm25 cannot be combined in one query; hybrid is its own operator.
-      if (options.mode === "semantic") {
-        if (!hasEmbedding) return []
-        search = search.withNearVector({ vector: embedding })
-      } else if (options.mode === "keyword" || !hasEmbedding) {
-        search = search.withBm25({ query })
-      } else {
-        search = search.withHybrid({ query, vector: embedding, alpha: 0.5 })
+      // JSON strings and number lists are valid GraphQL literals, so user text cannot break out.
+      const args = [`limit: ${Math.max(1, Math.floor(Number(options.limit) || 10))}`]
+      if (options.documentIds?.length) {
+        const ids = options.documentIds.map(
+          (id) => `{ path: ["documentId"], operator: Equal, valueText: ${JSON.stringify(String(id))} }`,
+        )
+        args.push(`where: ${ids.length === 1 ? ids[0] : `{ operator: Or, operands: [${ids.join(", ")}] }`}`)
       }
+      const vector = hasEmbedding ? JSON.stringify(embedding.map(Number)) : ""
+      const text = JSON.stringify(String(query ?? ""))
+      // nearVector and bm25 cannot be combined in one query; hybrid is its own operator.
+      if (options.mode === "semantic") args.push(`nearVector: { vector: ${vector} }`)
+      else if (options.mode === "keyword" || !hasEmbedding) args.push(`bm25: { query: ${text}, properties: ["content"] }`)
+      else args.push(`hybrid: { query: ${text}, vector: ${vector}, alpha: 0.5, properties: ["content"] }`)
 
-      const result: { data?: { Get?: Record<string, WeaviateHit[] | undefined> } } = await search.do()
-      const hits = result.data?.Get?.[this.className] ?? []
+      const result = await this.request<{
+        data?: { Get?: Record<string, WeaviateHit[] | null | undefined> }
+        errors?: Array<{ message: string }>
+      }>("POST", "graphql", {
+        query: `{ Get { ${this.className}(${args.join(", ")}) { content source documentId chunkIndex _additional { id distance score } } } }`,
+      })
+      // GraphQL reports failures with HTTP 200.
+      if (result.errors?.length) throw new Error(`Weaviate search failed: ${result.errors[0].message}`)
 
-      return hits
+      return (result.data?.Get?.[this.className] ?? [])
         .map((hit) => {
           const extra = hit._additional ?? {}
           // nearVector reports cosine distance; bm25/hybrid report a score.
@@ -460,11 +448,9 @@ class WeaviateDatabase extends VectorDatabase {
   async deleteDocument(documentId: string): Promise<void> {
     if (!this.isInitialized) await this.initialize()
     try {
-      await this.client.batch
-        .objectsBatchDeleter()
-        .withClassName(this.className)
-        .withWhere(this.documentFilter([documentId]))
-        .do()
+      await this.request("DELETE", "batch/objects", {
+        match: { class: this.className, where: { path: ["documentId"], operator: "Equal", valueText: documentId } },
+      })
     } catch (error) {
       console.error("Failed to delete document from Weaviate:", error)
       throw error
@@ -474,7 +460,7 @@ class WeaviateDatabase extends VectorDatabase {
   async clear(): Promise<void> {
     if (!this.isInitialized) await this.initialize()
     try {
-      await this.client.schema.classDeleter().withClassName(this.className).do()
+      await this.request("DELETE", `schema/${this.className}`)
       this.isInitialized = false
       await this.initialize() // Recreate the schema
     } catch (error) {
@@ -486,7 +472,7 @@ class WeaviateDatabase extends VectorDatabase {
   async testConnection(): Promise<boolean> {
     try {
       if (!this.isInitialized) await this.initialize()
-      await this.client.misc.metaGetter().do()
+      await this.request("GET", "meta")
       return true
     } catch (error) {
       console.error("Weaviate connection test failed:", error)
@@ -552,7 +538,7 @@ class LocalVectorDatabase extends VectorDatabase {
         keywordScore = enhancedKeywordSimilarity(query, doc.content)
 
         // Get adaptive weights based on query type
-        const weights = this.getAdaptiveHybridWeights(query)
+        const weights = adaptiveHybridWeights(query)
         
         // Combine with adaptive weights; fallback if only one available
         if (semanticScore > 0 && keywordScore > 0) {
@@ -605,52 +591,6 @@ class LocalVectorDatabase extends VectorDatabase {
     const magnitudeB = Math.sqrt(b.reduce((sum, val) => sum + val * val, 0))
     if (magnitudeA === 0 || magnitudeB === 0) return 0
     return dotProduct / (magnitudeA * magnitudeB)
-  }
-
-  /**
-   * Get adaptive hybrid search weights based on query characteristics
-   */
-  private getAdaptiveHybridWeights(query: string): { semantic: number; keyword: number } {
-    // Patterns that suggest keyword-heavy search
-    const keywordPatterns = [
-      /\b(exact|specific|definition|meaning|what is)\b/i,
-      /\b(article|section|clause|paragraph|page)\s*\d+/i,
-      /\b\d+\.?\d*\s*(%|percent)/i,
-      /"[^"]+"/i,
-      /\b[A-Z]{2,}\b/,
-    ]
-    
-    // Patterns that suggest semantic-heavy search  
-    const semanticPatterns = [
-      /\b(explain|describe|summarize|overview|concept)\b/i,
-      /\b(how|why|what happens|relationship)\b/i,
-      /\b(compare|contrast|difference|similar)\b/i,
-      /\b(main|key|important|significant)\b/i,
-    ]
-    
-    let keywordBoost = 0
-    let semanticBoost = 0
-    
-    for (const pattern of keywordPatterns) {
-      if (pattern.test(query)) keywordBoost += 0.1
-    }
-    
-    for (const pattern of semanticPatterns) {
-      if (pattern.test(query.toLowerCase())) semanticBoost += 0.1
-    }
-    
-    const wordCount = query.split(/\s+/).length
-    if (wordCount <= 3) keywordBoost += 0.15
-    if (wordCount > 10) semanticBoost += 0.1
-    
-    let semanticWeight = 0.55 + semanticBoost - keywordBoost
-    let keywordWeight = 0.45 + keywordBoost - semanticBoost
-    
-    semanticWeight = Math.max(0.3, Math.min(0.8, semanticWeight))
-    keywordWeight = Math.max(0.2, Math.min(0.7, keywordWeight))
-    
-    const total = semanticWeight + keywordWeight
-    return { semantic: semanticWeight / total, keyword: keywordWeight / total }
   }
 }
 

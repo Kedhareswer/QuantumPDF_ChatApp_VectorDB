@@ -16,6 +16,22 @@ jobs:
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    # Real vector databases for __tests__/vector-stores.integration.test.ts
+    services:
+      weaviate:
+        image: cr.weaviate.io/semitechnologies/weaviate:1.32.0
+        ports: ["8080:8080"]
+        env:
+          AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: "true"
+          PERSISTENCE_DATA_PATH: /var/lib/weaviate
+          DEFAULT_VECTORIZER_MODULE: none
+          CLUSTER_HOSTNAME: node1
+      pinecone:
+        image: ghcr.io/pinecone-io/pinecone-local:latest
+        ports: ["5080-5090:5080-5090"]
+        env:
+          PORT: 5080
+          PINECONE_HOST: localhost
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -26,6 +42,9 @@ jobs:
       - run: npx tsc --noEmit
       - run: npx eslint .
       - run: npx vitest run
+        env:
+          WEAVIATE_TEST_URL: http://localhost:8080
+          PINECONE_CONTROLLER_HOST: http://localhost:5080
       - run: npx playwright install --with-deps chromium
       # Builds the app and tests it as deployed; AI providers are stubbed.
       - run: npx playwright test
