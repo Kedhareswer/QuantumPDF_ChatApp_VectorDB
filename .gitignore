@@ -18,6 +18,7 @@ yarn-error.log*
 
 # env files
 .env*
+!.env.example
 
 # vercel
 .vercel
@@ -40,6 +41,9 @@ nul
 /test-results/
 /playwright-report/
 /blob-report/
+
+# Vitest
+.vitest/
 
 # Copied from node_modules by scripts/copy-pdf-worker.mjs
 /public/pdf.worker.min.mjs

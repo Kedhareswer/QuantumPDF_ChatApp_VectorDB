@@ -11,6 +11,7 @@ import {
     DropdownMenuTrigger
 } from "@/components/ui/dropdown-menu"
 import { useToast } from "@/hooks/use-toast"
+import { encodeSharedSession, toValidDate } from "@/lib/session-share"
 import { useAppStore } from "@/lib/store"
 import { Download, FileText, Link2, Mail, RotateCcw, Share, Trash2 } from "lucide-react"
 import { useState } from "react"
@@ -21,11 +22,21 @@ interface QuickActionsProps {
   disabled?: boolean
 }
 
+export function escapeHtml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
+
 export function QuickActions({ onClearChat, onNewSession, disabled = false }: QuickActionsProps) {
   const { toast } = useToast()
   const { messages, documents, aiConfig, vectorDBConfig } = useAppStore()
   const [isExporting, setIsExporting] = useState(false)
   const [isSharing, setIsSharing] = useState(false)
+  const hasSessionData = messages.length > 0 || documents.length > 0
 
   const handleExportChat = async (format: 'json' | 'markdown' | 'txt' | 'pdf') => {
     if (!messages.length) {
@@ -53,14 +64,14 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
                 id: msg.id,
                 role: msg.role,
                 content: msg.content,
-                timestamp: msg.timestamp.toISOString(),
+                timestamp: toValidDate(msg.timestamp).toISOString(),
                 sources: msg.sources,
                 metadata: msg.metadata
               })),
               documents: documents.map(doc => ({
                 id: doc.id,
                 name: doc.name,
-                uploadedAt: doc.uploadedAt.toISOString(),
+                uploadedAt: toValidDate(doc.uploadedAt).toISOString(),
                 chunks: doc.chunks.length,
                 metadata: doc.metadata
               })),
@@ -83,19 +94,19 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
           content += `---\n\n`
           
           messages.forEach((msg) => {
-            content += `## ${msg.role === 'user' ? '👤 User' : '🤖 Assistant'} - ${msg.timestamp.toLocaleTimeString()}\n\n`
+            content += `## ${msg.role === 'user' ? '👤 User' : '🤖 Assistant'} - ${toValidDate(msg.timestamp).toLocaleTimeString()}\n\n`
             content += `${msg.content}\n\n`
             
             if (msg.sources && msg.sources.length > 0) {
               content += `**Sources:**\n`
               msg.sources.forEach((source, i) => {
-                content += `${i + 1}. ${source}\n`
+                content += `${i + 1}. ${String(source ?? "")}\n`
               })
               content += `\n`
             }
             
             if (msg.metadata) {
-              content += `*Response time: ${msg.metadata.responseTime}ms, Relevance: ${((msg.metadata.relevanceScore || 0) * 100).toFixed(1)}%*\n\n`
+              content += `*Response time: ${msg.metadata.responseTime ?? 0}ms, Relevance: ${((msg.metadata.relevanceScore || 0) * 100).toFixed(1)}%*\n\n`
             }
             
             content += `---\n\n`
@@ -112,13 +123,13 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
           content += `AI Provider: ${aiConfig.provider} (${aiConfig.model})\n\n`
           
           messages.forEach((msg) => {
-            content += `[${msg.timestamp.toLocaleTimeString()}] ${msg.role.toUpperCase()}:\n`
+            content += `[${toValidDate(msg.timestamp).toLocaleTimeString()}] ${msg.role.toUpperCase()}:\n`
             content += `${msg.content}\n`
             
             if (msg.sources && msg.sources.length > 0) {
               content += `\nSOURCES:\n`
               msg.sources.forEach((source, i) => {
-                content += `  ${i + 1}. ${source}\n`
+                content += `  ${i + 1}. ${String(source ?? "")}\n`
               })
             }
             content += `\n${'='.repeat(50)}\n\n`
@@ -127,8 +138,8 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
           mimeType = 'text/plain'
           break
 
-        case 'pdf':
-          // For PDF export, we'll use a simple HTML to PDF approach
+        case 'pdf': {
+          // Escape all interpolated text before writing into the print window DOM to prevent XSS.
           const htmlContent = `
             <!DOCTYPE html>
             <html>
@@ -147,25 +158,25 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
             <body>
               <div class="header">
                 <h1>QuantumPDF Chat Export</h1>
-                <p><strong>Exported:</strong> ${new Date().toLocaleString()}</p>
-                <p><strong>Documents:</strong> ${documents.map(d => d.name).join(', ')}</p>
-                <p><strong>AI Provider:</strong> ${aiConfig.provider} (${aiConfig.model})</p>
+                <p><strong>Exported:</strong> ${escapeHtml(new Date().toLocaleString())}</p>
+                <p><strong>Documents:</strong> ${escapeHtml(documents.map(d => d.name).join(', '))}</p>
+                <p><strong>AI Provider:</strong> ${escapeHtml(aiConfig.provider)} (${escapeHtml(aiConfig.model)})</p>
               </div>
               ${messages.map(msg => `
-                <div class="message ${msg.role}">
-                  <h3>${msg.role === 'user' ? '👤 User' : '🤖 Assistant'} - ${msg.timestamp.toLocaleTimeString()}</h3>
-                  <p>${msg.content.replace(/\n/g, '<br>')}</p>
+                <div class="message ${msg.role === 'user' ? 'user' : 'assistant'}">
+                  <h3>${msg.role === 'user' ? '👤 User' : '🤖 Assistant'} - ${escapeHtml(toValidDate(msg.timestamp).toLocaleTimeString())}</h3>
+                  <p>${escapeHtml(msg.content).replace(/\n/g, '<br>')}</p>
                   ${msg.sources && msg.sources.length > 0 ? `
                     <div class="sources">
                       <strong>Sources:</strong>
                       <ol>
-                        ${msg.sources.map(source => `<li>${source}</li>`).join('')}
+                        ${msg.sources.map(source => `<li>${escapeHtml(source)}</li>`).join('')}
                       </ol>
                     </div>
                   ` : ''}
                   ${msg.metadata ? `
                     <div class="metadata">
-                      Response time: ${msg.metadata.responseTime}ms | 
+                      Response time: ${escapeHtml(String(msg.metadata.responseTime ?? 0))}ms | 
                       Relevance: ${((msg.metadata.relevanceScore || 0) * 100).toFixed(1)}%
                     </div>
                   ` : ''}
@@ -177,21 +188,31 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
           
           // Create a new window and print to PDF
           const printWindow = window.open('', '_blank')
-          if (printWindow) {
-            printWindow.document.write(htmlContent)
-            printWindow.document.close()
-            printWindow.focus()
-            setTimeout(() => {
+          if (!printWindow) {
+            toast({
+              title: "Export Blocked",
+              description: "Please allow pop-ups in your browser to export chat as PDF.",
+              variant: "destructive"
+            })
+            return
+          }
+          printWindow.opener = null
+          printWindow.document.write(htmlContent)
+          printWindow.document.close()
+          printWindow.focus()
+          setTimeout(() => {
+            if (!printWindow.closed) {
               printWindow.print()
               printWindow.close()
-            }, 500)
-          }
+            }
+          }, 500)
           
           toast({
             title: "PDF Export Initiated",
             description: "Print dialog opened. Choose 'Save as PDF' in your print options."
           })
           return
+        }
       }
 
       // Create and download file
@@ -238,7 +259,13 @@ export function QuickActions({ onClearChat, onNewSession, disabled = false }: Qu
       const sessionData = {
         id: `session-${Date.now()}`,
         createdAt: new Date().toISOString(),
-        messages: messages.slice(-10), // Last 10 messages for sharing
+        messages: messages.slice(-10).map((msg) => ({
+          id: msg.id,
+          role: msg.role,
+          content: msg.content,
+          timestamp: toValidDate(msg.timestamp, new Date()).toISOString(),
+          sources: msg.sources,
+        })),
         documentNames: documents.map(d => d.name),
         summary: `Chat session with ${documents.length} document(s) using ${aiConfig.provider}`
       }
@@ -272,23 +299,22 @@ Powered by QuantumPDF ChatApp`
           window.open(`mailto:?subject=${emailSubject}&body=${emailBody}`)
           break
 
-        case 'link':
-          // In a real app, you'd save to a database and create a shareable link
-          // For now, we'll create a data URL
-          // Copy the blob URL to clipboard (in production, this would be a real URL)
-          await navigator.clipboard.writeText(`${window.location.origin}?session=${btoa(JSON.stringify(sessionData))}`)
+        case 'link': {
+          const encoded = encodeSharedSession(sessionData)
+          await navigator.clipboard.writeText(`${window.location.origin}/?session=${encoded}`)
           
           toast({
             title: "Share Link Created",
-            description: "Link copied to clipboard! Recipients can restore this session."
+            description: "Link copied to clipboard! Recipients can preview this chat transcript."
           })
           break
+        }
       }
     } catch (error) {
       console.error('Share failed:', error)
       toast({
         title: "Sharing Failed",
-        description: "An error occurred while sharing the session.",
+        description: error instanceof Error ? error.message : "An error occurred while sharing the session.",
         variant: "destructive"
       })
     } finally {
@@ -306,7 +332,7 @@ Powered by QuantumPDF ChatApp`
         size="sm"
         variant="outline"
         onClick={onClearChat}
-        disabled={disabled}
+        disabled={disabled && !hasSessionData}
         className="rounded-none border-2 border-black text-black hover:bg-black hover:text-white"
         title="Clear Chat History"
       >
@@ -317,7 +343,7 @@ Powered by QuantumPDF ChatApp`
         size="sm"
         variant="outline"
         onClick={onNewSession}
-        disabled={disabled}
+        disabled={disabled && !hasSessionData}
         className="rounded-none border-2 border-black text-black hover:bg-black hover:text-white"
         title="New Session"
       >
@@ -330,7 +356,7 @@ Powered by QuantumPDF ChatApp`
       <Button
         size="sm"
         variant="outline"
-            disabled={disabled || !messages.length}
+        disabled={!messages.length}
         className="rounded-none border-2 border-black text-black hover:bg-black hover:text-white"
         title="Export Chat"
       >
@@ -365,7 +391,7 @@ Powered by QuantumPDF ChatApp`
       <Button
         size="sm"
         variant="outline"
-            disabled={disabled || !messages.length}
+        disabled={!messages.length}
         className="rounded-none border-2 border-black text-black hover:bg-black hover:text-white"
         title="Share Session"
       >

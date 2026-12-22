@@ -20,7 +20,7 @@ import type { VectorDBConfig } from "@/lib/vector-database-types"
 import { AlertTriangle, Check, Cpu, Database, ExternalLink, Eye, EyeOff, Info, Loader2, X, Zap } from "lucide-react"
 import { useState } from "react"
 
-// Updated: October 2026 — checked against each provider's official model and
+// Updated: December 2026 — checked against each provider's official model and
 // deprecation pages. Retiring an id here is not enough on its own: aiConfig is
 // persisted to localStorage, so every removed id also needs a MODEL_MIGRATIONS
 // entry in lib/ai-client.ts or existing users keep sending a model the API no
@@ -28,23 +28,27 @@ import { useState } from "react"
 //
 // supportsEmbeddings must match PROVIDER_SPECS[...].embeddings in lib/ai-client.ts.
 // Providers without it index documents with the local lexical embedding.
+// Hidden from UI (kept only in lib/ai-client.ts): vertex, alibaba, minimax
+// (see PROVIDER_SPECS comments in lib/ai-client.ts for CORS/auth blockers).
 export const AI_PROVIDERS = {
   // Major Providers
   openai: {
     name: "OpenAI",
-    description: "GPT-6.1 / GPT-6 and the GPT-5.6 Sol/Terra/Luna family (Oct 2026)",
+    description: "GPT-6.3 Astra / GPT-6.2 Sol / GPT-6 Luna and GPT-5.6 family (Dec 2026)",
     category: "Major",
     models: [
-      "gpt-6.1-sol",       // Flagship (reasoning always on)
-      "gpt-6-sol",         // Previous flagship
-      "gpt-6-luna",        // Cheap/high-volume, GPT-6 generation
+      "gpt-6.3-astra",     // Flagship (reasoning + vision + audio, Dec 2026)
+      "gpt-6.2-sol",       // Balanced flagship
+      "gpt-6.1-sol",       // Previous flagship
+      "gpt-6-sol",         // Earlier GPT-6 Sol
+      "gpt-6-luna",        // Fast/cheap default, GPT-6 generation
       "gpt-5.6-sol",       // `gpt-5.6` aliases here
-      "gpt-5.6-terra",     // Balanced — no GPT-6 Terra yet
-      "gpt-5.6-luna",      // Cheap
-      "gpt-5.5",           // Previous-gen frontier, still active
-      "gpt-4o-mini"        // Legacy cheap option, still active
+      "gpt-5.6-terra",     // Balanced GPT-5.6
+      "gpt-5.6-luna",      // Cheap GPT-5.6
+      "gpt-5.5",           // Previous-gen frontier
+      "gpt-4o-mini"        // Legacy option (check OpenAI deprecation notice)
     ],
-    defaultModel: "gpt-5.6-terra",
+    defaultModel: "gpt-6-luna",
     apiKeyRequired: true,
     baseUrlRequired: false,
     defaultBaseUrl: "https://api.openai.com/v1",
@@ -55,15 +59,16 @@ export const AI_PROVIDERS = {
   },
   anthropic: {
     name: "Anthropic",
-    description: "Claude 5.5 family — Fable 5.1, Opus 5.5, Sonnet 5.5, Haiku 5.5; 1M context (Oct 2026)",
+    description: "Claude 5.2 / 5.6 / 5.5 family — Opus 5.5 retained for ZDR-eligible orgs (Dec 2026)",
     category: "Major",
     models: [
-      "claude-fable-5-1",  // Most capable
-      "claude-opus-5-5",   // Flagship for complex work
-      "claude-sonnet-5-5", // Best speed/intelligence balance
+      "claude-fable-5-2",  // Most capable
+      "claude-opus-5-6",   // Flagship (30-day retention unless ZDR-eligible)
+      "claude-opus-5-5",   // Active — note for orgs requiring ZDR
+      "claude-sonnet-5-6", // Best speed/intelligence balance (thinking always on)
       "claude-haiku-5-5"   // Fast + cheap
     ],
-    defaultModel: "claude-sonnet-5-5",
+    defaultModel: "claude-sonnet-5-6",
     apiKeyRequired: true,
     baseUrlRequired: false,
     defaultBaseUrl: "https://api.anthropic.com",
@@ -75,16 +80,18 @@ export const AI_PROVIDERS = {
   },
   googleai: {
     name: "Google AI",
-    description: "Gemini 3.x family with multimodal capabilities (Oct 2026)",
+    description: "Gemini Helium, Gemini 4 (Carbon/Neon) & Gemini 3.x family (Dec 2026)",
     category: "Major",
     models: [
-      "gemini-3.8-flash",        // Newest flash (GA Sep 2026)
+      "gemini-helium",           // Default general-purpose (1M context, Dec 2026)
+      "gemini-4-carbon",         // Flagship reasoning (replaces gemini-4-argon)
+      "gemini-4-neon",           // Frontier reasoning
+      "gemini-3.8-flash",        // Newest flash
       "gemini-3.6-flash",
-      "gemini-3.5-flash",        // Legacy, still served
       "gemini-3.5-flash-lite",   // Cheapest
-      "gemini-3.1-pro-preview",  // Pro (still preview — ids can move)
+      "gemini-3.1-pro-preview",  // Pro preview
     ],
-    defaultModel: "gemini-3.5-flash-lite",
+    defaultModel: "gemini-helium",
     apiKeyRequired: true,
     baseUrlRequired: false,
     defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
@@ -96,13 +103,13 @@ export const AI_PROVIDERS = {
   },
   groq: {
     name: "Groq",
-    description: "Ultra-fast inference — GPT-OSS, MiniMax M2.7, Qwen 3.8 (Oct 2026)",
+    description: "Ultra-fast inference — GPT-OSS, Qwen 3.8 (minimaxai/minimax-m2.7 is Enterprise-only) (Dec 2026)",
     category: "Fast",
     models: [
       "openai/gpt-oss-120b",      // Production
       "openai/gpt-oss-20b",
-      "minimaxai/minimax-m2.7",   // Preview
-      "qwen/qwen3.8-27b"          // Preview
+      "qwen/qwen3.8-27b",         // Vision + reasoning
+      "minimaxai/minimax-m2.7"    // Enterprise-only — requires sales enablement
     ],
     defaultModel: "openai/gpt-oss-120b",
     apiKeyRequired: true,
@@ -115,14 +122,14 @@ export const AI_PROVIDERS = {
   },
   fireworks: {
     name: "Fireworks AI",
-    description: "Fast serverless inference — DeepSeek V4.1, GLM 5.2, Kimi K2.6 (Oct 2026)",
+    description: "Fast serverless inference — DeepSeek V4.1, GLM 5.3, Kimi K3, MiniMax M3 (Dec 2026)",
     category: "Commercial",
     models: [
       "accounts/fireworks/models/deepseek-v4p1-flash",
-      "accounts/fireworks/models/deepseek-v4-pro",
-      "accounts/fireworks/models/glm-5p2",
-      "accounts/fireworks/models/kimi-k2p6",
-      "accounts/fireworks/models/gpt-oss-120b"
+      "accounts/fireworks/models/glm-5p3",
+      "accounts/fireworks/models/kimi-k3",
+      "accounts/fireworks/models/kimi-k3p1-pro",
+      "accounts/fireworks/models/minimax-m3"
     ],
     defaultModel: "accounts/fireworks/models/deepseek-v4p1-flash",
     apiKeyRequired: true,
@@ -131,16 +138,16 @@ export const AI_PROVIDERS = {
     signupUrl: "https://fireworks.ai/",
     supportsEmbeddings: true,
     icon: "",
-    features: ["Fast inference", "DeepSeek V4.1", "GLM 5.2", "Embeddings"]
+    features: ["Fast inference", "DeepSeek V4.1", "GLM 5.3", "Kimi K3", "Embeddings"]
   },
   mistral: {
     name: "Mistral AI",
-    description: "Mistral Large/Medium/Small + Ministral (Oct 2026)",
+    description: "Mistral Large 4 / Small 4 + Ministral & Codestral (Dec 2026)",
     category: "Commercial",
     models: [
       // Rolling aliases — Mistral moves these to the current snapshot for you
-      "mistral-medium-latest",   // Medium 3.5 — recommended flagship
       "mistral-large-latest",
+      "mistral-large-4-0",
       "mistral-small-latest",
       "ministral-14b-latest",
       "ministral-8b-latest",
@@ -158,9 +165,9 @@ export const AI_PROVIDERS = {
   },
   cerebras: {
     name: "Cerebras",
-    description: "Extremely fast inference on specialized chips (Oct 2026)",
+    description: "Extremely fast inference on specialized chips — GPT-OSS, Qwen 3.8, Inkling 2 (Dec 2026)",
     category: "Fast",
-    models: ["gpt-oss-120b", "qwen-3.8-27b"],
+    models: ["gpt-oss-120b", "qwen-3.8-27b", "inkling-2-small"],
     defaultModel: "gpt-oss-120b",
     apiKeyRequired: true,
     baseUrlRequired: false,
@@ -175,45 +182,51 @@ export const AI_PROVIDERS = {
   // Aggregators
   openrouter: {
     name: "OpenRouter",
-    description: "One API in front of every major lab (Oct 2026)",
+    description: "One API in front of every major lab — text, vision & embeddings (Dec 2026)",
     category: "Aggregator",
     models: [
       "openai/gpt-6.1-sol",
+      "openai/gpt-6-luna",
       "openai/gpt-5.6-sol",
       "openai/gpt-5.6-terra",
       "openai/gpt-5.6-luna",
       "anthropic/claude-opus-5.5",
       "anthropic/claude-sonnet-5.5",
-      "google/gemini-3.6-flash",
+      "google/gemini-3.8-flash",
+      "google/gemini-4-neon",
       "x-ai/grok-4.7",
-      "deepseek/deepseek-v4-flash-0731"
+      "deepseek/deepseek-v4.1-flash-1214"
     ],
-    defaultModel: "openai/gpt-5.6-luna",
+    defaultModel: "openai/gpt-6-luna",
     apiKeyRequired: true,
     baseUrlRequired: false,
     defaultBaseUrl: "https://openrouter.ai/api/v1",
     signupUrl: "https://openrouter.ai/keys",
-    supportsEmbeddings: false,
+    supportsEmbeddings: true,
     icon: "🌐",
     pricing: "Pay-per-token",
-    features: ["Multiple models", "Single API", "Model routing"]
+    features: ["Multiple models", "Embeddings", "Single API", "Model routing"]
   },
   aiml: {
     name: "AI/ML API",
-    description: "Unified access to 200+ models",
+    description: "Unified access to 200+ models (Dec 2026)",
     category: "Aggregator",
     models: [
+      "google/gemini-3-8-flash",
+      "google/gemini-3-5-flash-lite",
+      "openai/gpt-6.1-sol",
+      "openai/gpt-6-luna",
       "openai/gpt-5.6-sol",
       "openai/gpt-5.6-luna",
-      "anthropic/claude-opus-5",
-      "anthropic/claude-sonnet-5",
-      "google/gemini-3-6-flash",
-      "google/gemini-3-5-flash-lite",
+      // Note: AI/ML API docs show dot/hyphen variance on Claude 5.5 slugs — verify live if 404.
+      "anthropic/claude-opus-5.5",
+      "anthropic/claude-sonnet-5.5",
+      "anthropic/claude-haiku-5.5",
       "x-ai/grok-4-5",
       "alibaba/qwen3.8-max",
-      "deepseek/deepseek-v4-flash"
+      "deepseek/deepseek-v4.1-flash"
     ],
-    defaultModel: "google/gemini-3-6-flash",
+    defaultModel: "google/gemini-3-8-flash",
     apiKeyRequired: true,
     baseUrlRequired: false,
     defaultBaseUrl: "https://api.aimlapi.com/v1",
@@ -221,13 +234,13 @@ export const AI_PROVIDERS = {
     supportsEmbeddings: true,
     icon: "🌐",
     pricing: "Pay-per-token",
-    features: ["200+ models", "Unified API", "Multiple providers"]
+    features: ["200+ models", "Unified API", "Embeddings"]
   },
 
   // Specialized
   huggingface: {
     name: "Hugging Face",
-    description: "Inference Providers router — open-weight models",
+    description: "Inference Providers router — open-weight models (leave key blank to use server HUGGINGFACE_API_KEY)",
     category: "Open Source",
     models: [
       "openai/gpt-oss-120b",
@@ -242,7 +255,7 @@ export const AI_PROVIDERS = {
       "meta-llama/Llama-3.3-70B-Instruct"
     ],
     defaultModel: "openai/gpt-oss-120b",
-    apiKeyRequired: true,
+    apiKeyRequired: false,
     baseUrlRequired: false,
     // The legacy api-inference.huggingface.co host is deprecated; Inference
     // Providers is the current surface. Needs a fine-grained token with the
@@ -252,47 +265,53 @@ export const AI_PROVIDERS = {
     signupUrl: "https://huggingface.co/settings/tokens",
     supportsEmbeddings: true,
     icon: "",
-    features: ["Open-weight models", "Many providers", "Community models"]
+    features: ["Open-weight models", "Many providers", "Community models", "Optional server key"]
   },
   perplexity: {
     name: "Perplexity",
-    description: "Router API — OpenAI-compatible access to hosted models (Oct 2026)",
+    description: "Orchestrator API — OpenAI-compatible access to hosted models (Dec 2026)",
     category: "Specialized",
     models: [
       "perplexity/kimi-k3",
-      "perplexity/glm-5.2"
+      "perplexity/glm-5.3-flash",
+      "perplexity/glm-5.3",
+      "perplexity/deepseek-v4.1-flash",
+      "openai/gpt-6-luna",
+      "openai/gpt-6.2-sol",
+      "anthropic/claude-sonnet-5-6",
+      "google/gemini-3.8-flash",
+      "xai/grok-4.5"
     ],
     defaultModel: "perplexity/kimi-k3",
     apiKeyRequired: true,
     baseUrlRequired: false,
-    // Sonar chat-completions support ended 2026-09-27. The Router API keeps the
-    // OpenAI chat-completions shape the rest of this app speaks. (The Agent API,
-    // /v1/agent, is Responses-shaped and always web-searches — wrong for RAG over
-    // the user's own documents.)
-    defaultBaseUrl: "https://api.perplexity.ai/router/v1",
+    // Orchestrator API replaced /router/v1 and Sonar chat-completions (ended 2026-09-27).
+    defaultBaseUrl: "https://api.perplexity.ai/orchestrator/v1",
     signupUrl: "https://www.perplexity.ai/settings/api",
     supportsEmbeddings: false,
     icon: "",
-    features: ["OpenAI-compatible", "Hosted open models"]
+    features: ["OpenAI-compatible", "Orchestrator routing"]
   },
 
   // Additional providers
   deepinfra: {
     name: "DeepInfra",
-    description: "Serverless inference for open-weight models (Oct 2026)",
+    description: "Serverless inference for open-weight models — DeepSeek V4.1, GLM 5.3, Qwen 3.8 (Dec 2026)",
     category: "Open Source",
     models: [
-      "deepseek-ai/DeepSeek-V4-Flash-0731",
+      "deepseek-ai/DeepSeek-V4.1-Flash-1214",
       "deepseek-ai/DeepSeek-V4-Pro",
       "deepseek-ai/DeepSeek-V3.2",
-      "zai-org/GLM-5.2",
+      "zai-org/GLM-5.3",
       "zai-org/GLM-4.7-Flash",
+      "Qwen/Qwen3.8-27B",
+      "Qwen/Qwen3.8-Flash",
       "Qwen/Qwen3.5-397B-A17B",
       "moonshotai/Kimi-K2.6",
       "google/gemma-4-26B-A4B-it",
       "mistralai/Mistral-Small-3.2-24B-Instruct-2506"
     ],
-    defaultModel: "deepseek-ai/DeepSeek-V4-Flash-0731",
+    defaultModel: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     apiKeyRequired: true,
     baseUrlRequired: false,
     defaultBaseUrl: "https://api.deepinfra.com/v1/openai",
@@ -304,7 +323,7 @@ export const AI_PROVIDERS = {
   },
   deepseek: {
     name: "DeepSeek",
-    description: "DeepSeek Flash (V4.1) & V4 Pro (Oct 2026)",
+    description: "DeepSeek Flash (V4.1) & V4 Pro — thinking mode ignores temperature (Dec 2026)",
     category: "Specialized",
     models: [
       "deepseek-flash",      // Canonical name; currently V4.1-Flash
@@ -322,7 +341,7 @@ export const AI_PROVIDERS = {
   },
   xai: {
     name: "xAI (Grok)",
-    description: "Grok 4.7 / 4.6 / 4.5 / 4.3 (Oct 2026)",
+    description: "Grok 4.7 / 4.6 / 4.5 / 4.3 (Dec 2026)",
     category: "Major",
     models: [
       "grok-4.7",                // Newest flagship
@@ -403,11 +422,17 @@ const VECTOR_DB_PROVIDERS = {
   },
 }
 
+export type TestConnectionResult = boolean | { ok: boolean; error?: string }
+
 interface UnifiedConfigurationProps {
-  onTestAI: (config: AIConfig) => Promise<boolean>
-  onTestVectorDB: (config: VectorDBConfig) => Promise<boolean>
+  onTestAI: (config: AIConfig) => Promise<TestConnectionResult>
+  onTestVectorDB: (config: VectorDBConfig) => Promise<TestConnectionResult>
   /** Wipe documents and chat history from this browser (IndexedDB) and the current session. */
   onClearSavedData?: () => Promise<void> | void
+}
+
+function normalizeTestResult(result: TestConnectionResult): { ok: boolean; error?: string } {
+  return typeof result === "boolean" ? { ok: result } : result
 }
 
 export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedData }: UnifiedConfigurationProps) {
@@ -424,35 +449,53 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
     vectordb: "idle" as "idle" | "testing" | "success" | "error",
   })
 
-  const [selectedCategory, setSelectedCategory] = useState("Major")
+  // Keep per-provider key/URL drafts in memory so switching providers never wipes an entered value.
+  const [savedAIKeys, setSavedAIKeys] = useState<Partial<Record<string, string>>>({})
+  const [savedVectorKeys, setSavedVectorKeys] = useState<Partial<Record<string, string>>>({})
+  const [savedVectorUrls, setSavedVectorUrls] = useState<Partial<Record<string, string>>>({})
+  const [dimensionDraft, setDimensionDraft] = useState(String(vectorDBConfig.dimension ?? 1536))
+  const [editingDimension, setEditingDimension] = useState(false)
+  const displayedDimension = editingDimension ? dimensionDraft : String(vectorDBConfig.dimension ?? 1536)
+
+  const activeCategory = AI_PROVIDERS[aiConfig.provider as keyof typeof AI_PROVIDERS]?.category || "Major"
+  const [categoryOverride, setCategoryOverride] = useState<string | null>(null)
+  const selectedCategory = categoryOverride ?? activeCategory
+  const setSelectedCategory = (category: string) => setCategoryOverride(category)
 
   const handleAIProviderChange = (provider: keyof typeof AI_PROVIDERS) => {
+    if (provider === aiConfig.provider) return
     const providerInfo = AI_PROVIDERS[provider]
+    setSavedAIKeys((prev) => ({ ...prev, [aiConfig.provider]: aiConfig.apiKey }))
     setAIConfig({
       ...aiConfig,
       provider,
       model: providerInfo.defaultModel,
       baseUrl: providerInfo.defaultBaseUrl,
-      apiKey: "",
+      apiKey: savedAIKeys[provider] ?? "",
     })
+    setCategoryOverride(null)
     setTestingStatus((prev) => ({ ...prev, ai: "idle" }))
   }
 
   const handleVectorDBProviderChange = (provider: keyof typeof VECTOR_DB_PROVIDERS) => {
+    if (provider === vectorDBConfig.provider) return
     const providerInfo = VECTOR_DB_PROVIDERS[provider]
+    setSavedVectorKeys((prev) => ({ ...prev, [vectorDBConfig.provider]: vectorDBConfig.apiKey || "" }))
+    setSavedVectorUrls((prev) => ({ ...prev, [vectorDBConfig.provider]: vectorDBConfig.url || "" }))
     setVectorDBConfig({
       ...vectorDBConfig,
       provider,
-      apiKey: "",
-      url: providerInfo.defaultUrl || "",
-      indexName: "pdf-documents",
-      collection: "documents",
+      apiKey: savedVectorKeys[provider] ?? "",
+      url: savedVectorUrls[provider] ?? providerInfo.defaultUrl ?? "",
+      indexName: vectorDBConfig.indexName || "pdf-documents",
+      collection: vectorDBConfig.collection || "documents",
     })
     setTestingStatus((prev) => ({ ...prev, vectordb: "idle" }))
   }
 
   const handleTestAI = async () => {
-    if (!aiConfig.apiKey.trim()) {
+    const isHuggingFace = aiConfig.provider === "huggingface"
+    if (!aiConfig.apiKey.trim() && !isHuggingFace) {
       addError({
         type: "error",
         title: "Configuration Error",
@@ -464,10 +507,10 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
     setTestingStatus((prev) => ({ ...prev, ai: "testing" }))
 
     try {
-      const success = await onTestAI(aiConfig)
-      setTestingStatus((prev) => ({ ...prev, ai: success ? "success" : "error" }))
+      const result = normalizeTestResult(await onTestAI(aiConfig))
+      setTestingStatus((prev) => ({ ...prev, ai: result.ok ? "success" : "error" }))
 
-      if (success) {
+      if (result.ok) {
         addError({
           type: "success",
           title: "AI Connection Successful",
@@ -477,7 +520,7 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
         addError({
           type: "error",
           title: "AI Connection Failed",
-          message: "Unable to connect to AI provider. Check your API key and configuration.",
+          message: result.error || "Unable to connect to AI provider. Check your API key and configuration.",
         })
       }
     } catch (error) {
@@ -514,10 +557,10 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
     setTestingStatus((prev) => ({ ...prev, vectordb: "testing" }))
 
     try {
-      const success = await onTestVectorDB(vectorDBConfig)
-      setTestingStatus((prev) => ({ ...prev, vectordb: success ? "success" : "error" }))
+      const result = normalizeTestResult(await onTestVectorDB(vectorDBConfig))
+      setTestingStatus((prev) => ({ ...prev, vectordb: result.ok ? "success" : "error" }))
 
-      if (success) {
+      if (result.ok) {
         addError({
           type: "success",
           title: "Vector DB Connection Successful",
@@ -527,7 +570,7 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
         addError({
           type: "error",
           title: "Vector DB Connection Failed",
-          message: `Unable to connect to ${provider.name}. ${provider.setupInstructions || "Check your configuration."}`,
+          message: result.error || `Unable to connect to ${provider.name}. ${provider.setupInstructions || "Check your configuration."}`,
         })
       }
     } catch (error) {
@@ -716,13 +759,19 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
 
                 {/* API Key */}
                 <div className="space-y-2">
-                  <label className="text-sm font-medium">API Key</label>
+                  <label className="text-sm font-medium">
+                    API Key{aiConfig.provider === "huggingface" ? " (optional)" : ""}
+                  </label>
                   <div className="relative">
                     <Input
                       type={showApiKeys.ai ? "text" : "password"}
                       value={aiConfig.apiKey}
                       onChange={(e) => setAIConfig({ ...aiConfig, apiKey: e.target.value })}
-                      placeholder="Enter your API key"
+                      placeholder={
+                        aiConfig.provider === "huggingface"
+                          ? "Leave blank to use server HUGGINGFACE_API_KEY"
+                          : "Enter your API key"
+                      }
                       className="border-2 border-black pr-10"
                     />
                     <button
@@ -733,6 +782,11 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                       {showApiKeys.ai ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {aiConfig.provider === "huggingface" && (
+                    <p className="text-xs text-gray-600">
+                      Leave blank to use server <code>HUGGINGFACE_API_KEY</code> if configured.
+                    </p>
+                  )}
                 </div>
 
                 {/* Model Selection */}
@@ -745,7 +799,9 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                     <SelectContent>
                       {(AI_PROVIDERS[aiConfig.provider as keyof typeof AI_PROVIDERS]?.models || []).map((model) => (
                         <SelectItem key={model} value={model}>
-                          {model}
+                          {aiConfig.provider === "groq" && model === "minimaxai/minimax-m2.7"
+                            ? `${model} (Enterprise only)`
+                            : model}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -757,9 +813,9 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                   <h4 className="text-sm font-medium">Advanced Settings</h4>
 
                   <div className="space-y-2">
-                    <Label className="text-sm">Temperature: {aiConfig.temperature}</Label>
+                    <Label className="text-sm">Temperature: {aiConfig.temperature ?? 0.7}</Label>
                     <Slider
-                      value={[aiConfig.temperature || 0.7]}
+                      value={[aiConfig.temperature ?? 0.7]}
                       onValueChange={([value]) => setAIConfig({ ...aiConfig, temperature: value })}
                       max={2}
                       min={0}
@@ -769,9 +825,9 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                   </div>
 
                   <div className="space-y-2">
-                    <Label className="text-sm">Max Tokens: {aiConfig.maxTokens}</Label>
+                    <Label className="text-sm">Max Tokens: {aiConfig.maxTokens ?? 1000}</Label>
                     <Slider
-                      value={[aiConfig.maxTokens || 1000]}
+                      value={[aiConfig.maxTokens ?? 1000]}
                       onValueChange={([value]) => setAIConfig({ ...aiConfig, maxTokens: value })}
                       max={4000}
                       min={100}
@@ -787,7 +843,7 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                 ) : (
                 <Button
                   onClick={handleTestAI}
-                    disabled={!aiConfig.apiKey.trim()}
+                  disabled={!aiConfig.apiKey.trim() && aiConfig.provider !== "huggingface"}
                   className="w-full border-2 border-black bg-white text-black hover:bg-black hover:text-white"
                 >
                     Test Connection
@@ -956,10 +1012,31 @@ export function UnifiedConfiguration({ onTestAI, onTestVectorDB, onClearSavedDat
                   <label className="text-sm font-medium">Dimension</label>
                   <Input
                     type="number"
-                    value={vectorDBConfig.dimension || 1536}
-                    onChange={(e) =>
-                      setVectorDBConfig({ ...vectorDBConfig, dimension: Number.parseInt(e.target.value) })
-                    }
+                    min={1}
+                    value={displayedDimension}
+                    onFocus={() => {
+                      setDimensionDraft(String(vectorDBConfig.dimension ?? 1536))
+                      setEditingDimension(true)
+                    }}
+                    onChange={(e) => {
+                      const raw = e.target.value
+                      setDimensionDraft(raw)
+                      const trimmed = raw.trim()
+                      if (/^\d+$/.test(trimmed)) {
+                        const parsed = Number.parseInt(trimmed, 10)
+                        if (parsed > 0) {
+                          setVectorDBConfig({ ...vectorDBConfig, dimension: parsed })
+                        }
+                      }
+                    }}
+                    onBlur={() => {
+                      const trimmed = dimensionDraft.trim()
+                      const parsed = /^\d+$/.test(trimmed) ? Number.parseInt(trimmed, 10) : Number.NaN
+                      const nextDimension = !Number.isNaN(parsed) && parsed > 0 ? parsed : 1536
+                      setVectorDBConfig({ ...vectorDBConfig, dimension: nextDimension })
+                      setDimensionDraft(String(nextDimension))
+                      setEditingDimension(false)
+                    }}
                     placeholder="1536"
                     className="border-2 border-black"
                   />

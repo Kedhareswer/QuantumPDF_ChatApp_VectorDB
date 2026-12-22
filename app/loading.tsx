@@ -31,13 +31,16 @@ export default function Loading() {
     }, 30)
 
     // Cycle through loading steps
-    loadingSteps.forEach((step, index) => {
+    const stepTimers = loadingSteps.map((step, index) =>
       setTimeout(() => {
         setCurrentStep(index)
       }, step.delay)
-    })
+    )
 
-    return () => clearInterval(progressInterval)
+    return () => {
+      clearInterval(progressInterval)
+      stepTimers.forEach(clearTimeout)
+    }
   }, [loadingSteps])
 
   const CurrentIcon = loadingSteps[currentStep]?.icon || Brain

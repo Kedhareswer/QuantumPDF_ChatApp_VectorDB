@@ -188,7 +188,7 @@ export const useAppStore = create<AppState>()(
       aiConfig: {
         provider: "openai",
         apiKey: "",
-        model: "gpt-4o-mini",
+        model: "gpt-6-luna",
         baseUrl: "https://api.openai.com/v1",
         temperature: 0.7,
         maxTokens: 1000,
@@ -249,7 +249,7 @@ export const useAppStore = create<AppState>()(
           config = {
             ...config,
             provider: "openai",
-            model: "gpt-4o-mini",
+            model: "gpt-6-luna",
             baseUrl: "https://api.openai.com/v1"
           };
         }
@@ -287,21 +287,24 @@ export const useAppStore = create<AppState>()(
           ...state.aiConfig,
           apiKey: "",
         },
-        vectorDBConfig: state.vectorDBConfig,
+        vectorDBConfig: {
+          ...state.vectorDBConfig,
+          apiKey: "",
+        },
         sidebarCollapsed: state.sidebarCollapsed,
         activeTab: state.activeTab,
         fastMode: state.fastMode,
         rememberSession: state.rememberSession,
       }),
       // Add version and migration logic
-      version: 3,
+      version: 4,
       migrate: (persistedState: unknown, version: number) => {
         if (!persistedState || typeof persistedState !== "object") {
           return persistedState
         }
         const state = persistedState as Record<string, unknown>
 
-        if (version < 2) {
+        if (version < 4) {
           const aiConfig = state.aiConfig
           if (aiConfig && typeof aiConfig === "object") {
             state.aiConfig = {
@@ -328,7 +331,7 @@ export const useAppStore = create<AppState>()(
               state.aiConfig = {
                 ...aiConfig,
                 provider: "openai",
-                model: "gpt-4o-mini",
+                model: "gpt-6-luna",
                 baseUrl: "https://api.openai.com/v1"
               };
             }
@@ -350,9 +353,19 @@ export const useAppStore = create<AppState>()(
               state.aiConfig = {
                 ...aiConfig,
                 provider: "openai",
-                model: "gpt-5.6-terra",
+                model: "gpt-6-luna",
                 baseUrl: "https://api.openai.com/v1",
               }
+            }
+          }
+        }
+
+        if (version < 4) {
+          const vectorDBConfig = state.vectorDBConfig
+          if (vectorDBConfig && typeof vectorDBConfig === "object") {
+            state.vectorDBConfig = {
+              ...(vectorDBConfig as Record<string, unknown>),
+              apiKey: "",
             }
           }
         }

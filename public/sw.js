@@ -73,7 +73,10 @@ self.addEventListener('activate', (event) => {
         return Promise.all(
           cacheNames
             .filter((cacheName) => {
-              return cacheName.startsWith('quantumpdf-') && cacheName !== CACHE_NAME;
+              return (
+                (cacheName.startsWith('quantumpdf-') && cacheName !== CACHE_NAME) ||
+                (cacheName.startsWith('runtime-') && cacheName !== RUNTIME_CACHE)
+              );
             })
             .map((cacheName) => {
               console.log('[ServiceWorker] Deleting old cache:', cacheName);
@@ -237,11 +240,14 @@ self.addEventListener('notificationclick', (event) => {
 self.addEventListener('message', (event) => {
   console.log('[ServiceWorker] Message received:', event.data);
 
-  if (event.data.type === 'SKIP_WAITING') {
+  const type = event.data?.type;
+  if (!type) return;
+
+  if (type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
 
-  if (event.data.type === 'CACHE_URLS') {
+  if (type === 'CACHE_URLS' && Array.isArray(event.data.urls)) {
     event.waitUntil(
       caches.open(CACHE_NAME).then((cache) => {
         return cache.addAll(event.data.urls);
@@ -249,7 +255,7 @@ self.addEventListener('message', (event) => {
     );
   }
 
-  if (event.data.type === 'CLEAR_CACHE') {
+  if (type === 'CLEAR_CACHE') {
     event.waitUntil(
       caches.keys().then((cacheNames) => {
         return Promise.all(cacheNames.map((cacheName) => caches.delete(cacheName)));

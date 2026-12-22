@@ -37,18 +37,16 @@ export function DocumentFilter({
   const isAllSelected = selectedDocumentIds.length === 0 || selectedDocumentIds.length === documents.length
 
   const handleToggleAll = () => {
-    if (isAllSelected) {
-      onSelectionChange([])
-    } else {
-      onSelectionChange(documents.map(d => d.id))
-    }
+    // Clearing resets the filter to all documents (empty array = no restriction).
+    onSelectionChange([])
   }
 
   const handleToggleDocument = (documentId: string) => {
     if (selectedDocumentIds.includes(documentId)) {
       onSelectionChange(selectedDocumentIds.filter(id => id !== documentId))
     } else {
-      onSelectionChange([...selectedDocumentIds, documentId])
+      const next = [...selectedDocumentIds, documentId]
+      onSelectionChange(next.length === documents.length ? [] : next)
     }
   }
 
@@ -145,7 +143,7 @@ export function DocumentFilter({
             {documents.map(doc => (
               <DropdownMenuCheckboxItem
                 key={doc.id}
-                checked={selectedDocumentIds.includes(doc.id)}
+                checked={isAllSelected ? false : selectedDocumentIds.includes(doc.id)}
                 onCheckedChange={() => handleToggleDocument(doc.id)}
                 className="truncate"
               >

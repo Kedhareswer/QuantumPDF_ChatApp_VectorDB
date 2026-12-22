@@ -1,35 +1,50 @@
 "use client"
 
-import { useEffect, useRef } from "react"
+import { useEffect, useId, useRef } from "react"
 import mermaid from "mermaid"
 
 interface MermaidProps {
   chart: string
 }
 
-interface MermaidRenderer {
-  initialize: (config: { startOnLoad: boolean; theme: string }) => void
-  render: (id: string, chart: string, cb: (svg: string) => void) => void
-}
+let mermaidInitialized = false
 
 export default function Mermaid({ chart }: MermaidProps) {
   const ref = useRef<HTMLDivElement>(null)
-  const renderer = mermaid as unknown as MermaidRenderer
+  const renderCountRef = useRef(0)
+  const rawId = useId().replace(/[:]/g, "")
 
   useEffect(() => {
+    let cancelled = false
     if (!ref.current) return
-    // Initialize once
-    renderer.initialize({ startOnLoad: false, theme: "neutral" })
-    const id = `mermaid-${Date.now().toString(36)}`
-    try {
-      // Use callback form to properly resolve promise and avoid [object Promise]
-      renderer.render(id, chart, (svg: string) => {
-        if (ref.current) ref.current.innerHTML = svg
+    if (!mermaidInitialized) {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: "neutral",
+        securityLevel: "strict",
+        suppressErrorRendering: true,
       })
-    } catch (err) {
-      console.error("Mermaid render error", err)
+      mermaidInitialized = true
     }
-  }, [chart, renderer])
+
+    renderCountRef.current += 1
+    const renderId = `mermaid-${rawId}-${renderCountRef.current}`
+
+    ;(async () => {
+      try {
+        const { svg, bindFunctions } = await mermaid.render(renderId, chart)
+        if (cancelled || !ref.current) return
+        ref.current.innerHTML = svg
+        bindFunctions?.(ref.current)
+      } catch (err) {
+        console.error("Mermaid render error", err)
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [chart, rawId])
 
   return <div ref={ref} className="my-4 overflow-x-auto" />
-} 
+}

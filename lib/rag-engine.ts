@@ -375,8 +375,8 @@ export class RAGEngine {
   }
 
   /** Re-initialize with a new config; re-embeds documents if the embedding model changed. */
-  async updateConfig(config: AIConfig) {
-    await this.initialize(config)
+  async updateConfig(config: AIConfig): Promise<{ reembeddedDocuments: number }> {
+    return this.initialize(config)
   }
 
   async addDocument(
@@ -1201,7 +1201,7 @@ export class RAGEngine {
    * Apply cross-document diversity to ranked results
    * Ensures fair representation from multiple documents
    */
-  private applyCrossDocumentDiversity<T extends { documentId: string; documentName: string; source: string }>(
+  private applyCrossDocumentDiversity<T extends { documentId: string; documentName: string; source: string; chunkIndex?: number }>(
     rankedChunks: T[],
     topK: number,
     isMultiDocQuery: boolean
@@ -1225,19 +1225,21 @@ export class RAGEngine {
 
     logger.debug(`Cross-doc diversity: ${numDocs} docs, max ${maxPerDoc}/doc, multiDoc: ${isMultiDocQuery}`)
 
+    const chunkKey = (c: T) => c.chunkIndex !== undefined ? `${c.documentId}-${c.chunkIndex}` : `${c.documentId}:${c.source}`
+
     const selected: T[] = []
     const docCounts = new Map<string, number>()
-    const usedSources = new Set<string>()
+    const usedChunks = new Set<string>()
 
     // First pass: ensure minimum per document
     if (minPerDoc > 0) {
       for (const docId of uniqueDocs) {
         const docChunk = rankedChunks.find(c => 
-          c.documentId === docId && !usedSources.has(c.source)
+          c.documentId === docId && !usedChunks.has(chunkKey(c))
         )
         if (docChunk && selected.length < topK) {
           selected.push(docChunk)
-          usedSources.add(docChunk.source)
+          usedChunks.add(chunkKey(docChunk))
           docCounts.set(docId, 1)
         }
       }
@@ -1246,12 +1248,13 @@ export class RAGEngine {
     // Second pass: fill remaining slots with diversity constraint
     for (const chunk of rankedChunks) {
       if (selected.length >= topK) break
-      if (usedSources.has(chunk.source)) continue
+      const key = chunkKey(chunk)
+      if (usedChunks.has(key)) continue
       
       const count = docCounts.get(chunk.documentId) || 0
       if (count < maxPerDoc) {
         selected.push(chunk)
-        usedSources.add(chunk.source)
+        usedChunks.add(key)
         docCounts.set(chunk.documentId, count + 1)
       }
     }
@@ -1260,9 +1263,10 @@ export class RAGEngine {
     if (selected.length < topK) {
       for (const chunk of rankedChunks) {
         if (selected.length >= topK) break
-        if (!usedSources.has(chunk.source)) {
+        const key = chunkKey(chunk)
+        if (!usedChunks.has(key)) {
           selected.push(chunk)
-          usedSources.add(chunk.source)
+          usedChunks.add(key)
         }
       }
     }
@@ -1614,37 +1618,87 @@ export class RAGEngine {
         };
       }
 
-      // ==================== CONVERSATION CONTEXT ====================
+      // ==================== CONVERSATION CONTEXT & CACHE CHECK ====================
       // Resolve follow-ups ("what does it cost?") into a standalone question
       // *before* analysis, so rewriting, HyDE, embedding and the cache all see
-      // the subject.
+      // the subject. Check the cache *before* calling the LLM whenever history
+      // is empty or fastMode is on (zero wasted LLM calls on cache hits).
       const history = options?.conversationHistory ?? []
       const fastMode = options?.fastMode ?? false
-      // Fast mode leaves follow-up resolution to the answering call, which sees the history.
-      const resolvedQuestion = history.length > 0 && !fastMode
-        ? await this.resolveConversationContext(sanitizedQuestion, history)
-        : sanitizedQuestion
-
-      // ==================== CACHE CHECK ====================
-      // Keyed on the standalone question plus the active document filter, so a
-      // document-scoped question never gets an answer computed over everything.
+      const bypassCache = fastMode && history.length > 0
       const filterIds = filters?.documentIds?.length ? [...filters.documentIds].sort() : []
+      const filterAuthors = filters?.authors?.length ? [...filters.authors].map((a) => a.trim().toLowerCase()).sort() : []
+      const filterTags = filters?.tags?.length ? [...filters.tags].map((t) => t.trim()).sort() : []
+      const filterDateStart =
+        filters?.dateRange?.start instanceof Date && !Number.isNaN(filters.dateRange.start.getTime())
+          ? filters.dateRange.start.toISOString()
+          : ""
+      const filterDateEnd =
+        filters?.dateRange?.end instanceof Date && !Number.isNaN(filters.dateRange.end.getTime())
+          ? filters.dateRange.end.toISOString()
+          : ""
       const cacheScope = [
-        ...this.documents.map(d => d.id),
+        ...this.documents.map((d) => d.id),
         ...(filterIds.length ? ['|filter', ...filterIds] : []),
+        ...(filterAuthors.length ? ['|authors', ...filterAuthors] : []),
+        ...(filterTags.length ? ['|tags', ...filterTags] : []),
+        ...(filterDateStart || filterDateEnd ? [`|date:${filterDateStart}..${filterDateEnd}`] : []),
+        ...(typeof filters?.minSimilarity === 'number' ? [`|minSim:${filters.minSimilarity}`] : []),
+        showThinking ? '|think' : '|nothink',
+        `|complexity:${complexityLevel}`,
         // Fast answers are unverified; never serve one where a verified answer was asked for.
         ...(fastMode ? ['|fast'] : []),
       ]
-      const cachedResponse = this.queryProcessor.getCachedResponse(resolvedQuestion, cacheScope)
-      if (cachedResponse) {
-        logger.debug(`[${queryId}] Cache HIT - returning cached response`)
-        return {
-          answer: cachedResponse.answer,
-          sources: cachedResponse.sources,
-          relevanceScore: cachedResponse.relevanceScore,
-          retrievedChunks: cachedResponse.retrievedChunks,
-          qualityMetrics: cachedResponse.qualityMetrics || defaultResponse.qualityMetrics,
-          tokenUsage: { contextTokens: 0, reasoningTokens: 0, responseTokens: 0, totalTokens: 0 },
+
+      const buildCachedReturn = (cachedResponse: NonNullable<ReturnType<QueryProcessor['getCachedResponse']>>) => ({
+        answer: cachedResponse.answer,
+        sources: cachedResponse.sources,
+        relevanceScore: cachedResponse.relevanceScore,
+        retrievedChunks: cachedResponse.retrievedChunks,
+        qualityMetrics: cachedResponse.qualityMetrics || defaultResponse.qualityMetrics,
+        tokenUsage: { contextTokens: 0, reasoningTokens: 0, responseTokens: 0, totalTokens: 0 },
+        ...(cachedResponse.groundednessScore !== undefined && { groundednessScore: cachedResponse.groundednessScore }),
+        ...(cachedResponse.hallucinationDetected !== undefined && { hallucinationDetected: cachedResponse.hallucinationDetected }),
+        ...(cachedResponse.verifiedClaims && { verifiedClaims: cachedResponse.verifiedClaims }),
+        ...(cachedResponse.warnings && { warnings: cachedResponse.warnings }),
+      })
+
+      if (history.length === 0 && !bypassCache) {
+        const directCached = this.queryProcessor.getCachedResponse(sanitizedQuestion, cacheScope)
+        if (directCached) {
+          logger.debug(`[${queryId}] Cache HIT (pre-resolution) - returning cached response`)
+          return buildCachedReturn(directCached)
+        }
+      }
+
+      // Fast mode leaves follow-up resolution to the answering call, which sees the history.
+      const resolvedRaw = history.length > 0 && !fastMode
+        ? await this.resolveConversationContext(sanitizedQuestion, history)
+        : sanitizedQuestion
+
+      let resolvedQuestion = resolvedRaw
+      if (resolvedRaw !== sanitizedQuestion) {
+        const resolvedValidation = Guardrails.validateQueryInput(resolvedRaw)
+        if (!resolvedValidation.isValid) {
+          console.warn(`[${queryId}] Resolved query validation failed:`, resolvedValidation.errors)
+          return {
+            ...defaultResponse,
+            answer: `Invalid input: ${resolvedValidation.errors.join('. ')}`,
+          }
+        }
+        if (resolvedValidation.warnings.length > 0) {
+          console.warn(`[${queryId}] Resolved query warnings:`, resolvedValidation.warnings)
+        }
+        resolvedQuestion = resolvedValidation.sanitizedInput || resolvedRaw
+      }
+
+      const skipHistoryCache = bypassCache || (history.length > 0 && resolvedQuestion === sanitizedQuestion)
+
+      if (history.length > 0 && !fastMode && !skipHistoryCache) {
+        const cachedResponse = this.queryProcessor.getCachedResponse(resolvedQuestion, cacheScope)
+        if (cachedResponse) {
+          logger.debug(`[${queryId}] Cache HIT - returning cached response`)
+          return buildCachedReturn(cachedResponse)
         }
       }
       logger.debug(`[${queryId}] Cache MISS - processing query`)
@@ -1674,14 +1728,18 @@ export class RAGEngine {
       )
 
       // ==================== CACHE STORE ====================
-      // Store successful responses in cache
-      if (response.answer && response.relevanceScore > 0.3) {
+      // Store successful responses in cache (skip when history is unresolved so follow-ups never poison cache).
+      if (!skipHistoryCache && response.answer && response.relevanceScore > 0.3) {
         this.queryProcessor.cacheResponse(resolvedQuestion, {
           answer: response.answer,
           sources: response.sources,
           relevanceScore: response.relevanceScore,
           retrievedChunks: response.retrievedChunks,
-          qualityMetrics: response.qualityMetrics
+          qualityMetrics: response.qualityMetrics,
+          ...(response.groundednessScore !== undefined && { groundednessScore: response.groundednessScore }),
+          ...(response.hallucinationDetected !== undefined && { hallucinationDetected: response.hallucinationDetected }),
+          ...(response.verifiedClaims && { verifiedClaims: response.verifiedClaims }),
+          ...(response.warnings && { warnings: response.warnings }),
         }, cacheScope)
         logger.debug(`[${queryId}] Response cached for future queries`)
       }
@@ -3603,13 +3661,16 @@ Output only the final answer — no explanations, no meta-commentary.`
   }
 
   private applyEnhancedDiversityAlgorithm(
-    allChunks: Array<{ content: string; source: string; similarity: number; documentId: string; documentName: string; semanticImportance: number }>,
+    allChunks: Array<{ content: string; source: string; similarity: number; documentId: string; documentName: string; semanticImportance: number; chunkIndex?: number }>,
     documentMetrics: Map<string, { avgSimilarity: number; chunkCount: number; bestSimilarity: number }>,
     topK: number,
     minSimilarity: number,
     isMultiDocQuery: boolean = false
   ) {
     logger.debug(`Applying Enhanced Multi-Document Diversity Algorithm (multiDoc: ${isMultiDocQuery})`)
+
+    const chunkKey = (chunk: { documentId: string; source: string; chunkIndex?: number }) =>
+      chunk.chunkIndex !== undefined ? `${chunk.documentId}-${chunk.chunkIndex}` : `${chunk.documentId}:${chunk.source}`
 
     // Calculate composite scores: similarity * semantic importance with diminishing returns
     const rankedChunks = allChunks
@@ -3662,7 +3723,7 @@ Output only the final answer — no explanations, no meta-commentary.`
     // Phase 1: Greedy selection with diversity constraints
     const selectedChunks: typeof rankedChunks = []
     const documentChunkCounts = new Map<string, number>()
-    const usedSources = new Set<string>()
+    const usedChunks = new Set<string>()
 
     logger.debug("Phase 1: Greedy diverse selection")
 
@@ -3676,12 +3737,12 @@ Output only the final answer — no explanations, no meta-commentary.`
         if (currentCount > pass) continue // Already has enough for this pass
         
         const docChunks = rankedChunks.filter(chunk => 
-          chunk.documentId === docId && !usedSources.has(chunk.source)
+          chunk.documentId === docId && !usedChunks.has(chunkKey(chunk))
         )
         
         if (docChunks.length > 0 && selectedChunks.length < topK) {
           selectedChunks.push(docChunks[0])
-          usedSources.add(docChunks[0].source)
+          usedChunks.add(chunkKey(docChunks[0]))
           documentChunkCounts.set(docId, currentCount + 1)
 
           const docName = docChunks[0].documentName
@@ -3694,7 +3755,8 @@ Output only the final answer — no explanations, no meta-commentary.`
     logger.debug("Phase 2: Filling to targets")
     for (const chunk of rankedChunks) {
       if (selectedChunks.length >= topK) break
-      if (usedSources.has(chunk.source)) continue
+      const key = chunkKey(chunk)
+      if (usedChunks.has(key)) continue
 
       const currentCount = documentChunkCounts.get(chunk.documentId) || 0
       const targetCount = documentTargets.get(chunk.documentId) || baseChunksPerDoc
@@ -3706,7 +3768,7 @@ Output only the final answer — no explanations, no meta-commentary.`
 
       if (underTarget || (underMax && highQuality)) {
         selectedChunks.push(chunk)
-        usedSources.add(chunk.source)
+        usedChunks.add(key)
         documentChunkCounts.set(chunk.documentId, currentCount + 1)
       }
     }
@@ -3741,12 +3803,15 @@ Output only the final answer — no explanations, no meta-commentary.`
   }
 
   private getFallbackDiverseChunks(
-    allChunks: Array<{ content: string; source: string; similarity: number; documentId: string; documentName: string; semanticImportance: number }>,
+    allChunks: Array<{ content: string; source: string; similarity: number; documentId: string; documentName: string; semanticImportance: number; chunkIndex?: number }>,
     documentMetrics: Map<string, { avgSimilarity: number; chunkCount: number; bestSimilarity: number }>,
     topK: number
   ) {
     logger.debug("Using fallback diversity strategy (relaxed similarity criteria)")
     
+    const chunkKey = (chunk: { documentId: string; source: string; chunkIndex?: number }) =>
+      chunk.chunkIndex !== undefined ? `${chunk.documentId}-${chunk.chunkIndex}` : `${chunk.documentId}:${chunk.source}`
+
     const fallbackChunks: typeof allChunks = []
     
     // Get the best chunk from each document
@@ -3762,9 +3827,9 @@ Output only the final answer — no explanations, no meta-commentary.`
     }
     
     // Fill remaining slots if needed
-    const usedSources = new Set(fallbackChunks.map(c => c.source))
+    const usedChunks = new Set(fallbackChunks.map(chunkKey))
     const remainingChunks = allChunks
-      .filter(chunk => !usedSources.has(chunk.source))
+      .filter(chunk => !usedChunks.has(chunkKey(chunk)))
       .sort((a, b) => b.similarity - a.similarity)
     
     const slotsToFill = topK - fallbackChunks.length

@@ -22,19 +22,18 @@ function wasDismissedRecently(): boolean {
 export function PWAInstallPrompt() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null)
   const [showInstallPrompt, setShowInstallPrompt] = useState(false)
-  const [isInstalled, setIsInstalled] = useState(
-    typeof window !== 'undefined' && window.matchMedia('(display-mode: standalone)').matches
-  )
-  const [dismissedRecently, setDismissedRecently] = useState(wasDismissedRecently)
+  const [isInstalled, setIsInstalled] = useState(false)
+  const [dismissedRecently, setDismissedRecently] = useState(false)
 
   useEffect(() => {
     // Listen for the beforeinstallprompt event
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault()
-      setDeferredPrompt(e as BeforeInstallPromptEvent)
-      if (!wasDismissedRecently()) {
-        setShowInstallPrompt(true)
+      if (window.matchMedia('(display-mode: standalone)').matches || wasDismissedRecently()) {
+        return
       }
+      setDeferredPrompt(e as BeforeInstallPromptEvent)
+      setShowInstallPrompt(true)
     }
 
     const handleInstalled = () => {
@@ -78,7 +77,7 @@ export function PWAInstallPrompt() {
   if (isInstalled || dismissedRecently || !showInstallPrompt) return null
 
   return (
-    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-96 z-50 bg-gradient-to-r from-purple-600 to-indigo-600 text-white rounded-lg shadow-2xl p-4 animate-slide-up">
+    <div className="fixed bottom-4 left-4 right-4 md:left-auto md:right-4 md:w-96 z-50 bg-black text-white border-2 border-black shadow-[4px_4px_0_0_#000] p-4 animate-in fade-in slide-in-from-bottom-4">
       <div className="flex items-start gap-3">
         <div className="flex-shrink-0">
           <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -93,13 +92,13 @@ export function PWAInstallPrompt() {
           <div className="flex gap-2">
             <button
               onClick={handleInstallClick}
-              className="px-4 py-2 bg-white text-purple-600 rounded-md font-medium hover:bg-gray-100 transition-colors"
+              className="px-4 py-2 bg-white text-black border border-white font-medium hover:bg-gray-200 transition-colors"
             >
               Install
             </button>
             <button
               onClick={handleDismiss}
-              className="px-4 py-2 bg-purple-700 rounded-md font-medium hover:bg-purple-800 transition-colors"
+              className="px-4 py-2 bg-black text-white border border-white font-medium hover:bg-white/10 transition-colors"
             >
               Not now
             </button>

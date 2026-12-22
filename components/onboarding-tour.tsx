@@ -41,7 +41,7 @@ export function OnboardingTour() {
           popover: {
             title: "1. Connect an AI provider",
             description:
-              "Settings holds the provider list. Pick one — OpenAI, Anthropic, Google, Groq, DeepSeek or Mistral — and paste its API key. You only need one.",
+              "Setup holds the provider list. Pick one — OpenAI, Anthropic, Google, Groq, DeepSeek or Mistral — and paste its API key. You only need one.",
             side: "right",
           },
           onHighlightStarted: () => setActiveTab("settings"),

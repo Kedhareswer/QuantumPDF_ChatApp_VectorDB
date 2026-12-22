@@ -12,7 +12,7 @@ import {
     Settings,
     X
 } from "lucide-react"
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { ChatInterface } from "@/components/chat-interface"
 import { DocumentLibrary } from "@/components/document-library"
@@ -20,14 +20,15 @@ import { ErrorBoundary } from "@/components/error-boundary"
 import { ErrorHandler } from "@/components/error-handler"
 import { OnboardingTour } from "@/components/onboarding-tour"
 import { SystemStatus } from "@/components/system-status"
-import { UnifiedConfiguration } from "@/components/unified-configuration"
+import { UnifiedConfiguration, type TestConnectionResult } from "@/components/unified-configuration"
 import { UnifiedPDFProcessor } from "@/components/unified-pdf-processor"
 import { AIClient, type AIConfig } from "@/lib/ai-client"
 import { prefetchAnydoc } from "@/lib/anydoc-client"
 import { RAGEngine, type EnhancedQueryResponse } from "@/lib/rag-engine"
 import { SessionPersistence, createIndexedDBStore } from "@/lib/session-persistence"
+import { parseSharedSession } from "@/lib/session-share"
 import { useAppStore, type Document } from "@/lib/store"
-import type { VectorDBConfig } from "@/lib/vector-database-types"
+import type { VectorDBConfig, VectorDocument } from "@/lib/vector-database-types"
 import { VectorDatabaseClient } from "@/lib/vector-database-client"
 
 const SIDEBAR_TAB_CLASS =
@@ -44,6 +45,25 @@ function createId(): string {
     return crypto.randomUUID()
   }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+}
+
+function nowMs(): number {
+  return typeof performance !== "undefined" ? performance.now() : Date.now()
+}
+
+function toVectorDocuments(document: Document): VectorDocument[] {
+  return document.chunks.map((chunk: string, index: number) => ({
+    id: `${document.id}_${index}`,
+    content: chunk,
+    embedding: document.embeddings[index] || [],
+    metadata: {
+      source: document.name,
+      chunkIndex: index,
+      documentId: document.id,
+      timestamp: document.uploadedAt,
+      ...(typeof document.chunkPages?.[index] === "number" && { page: document.chunkPages[index] }),
+    },
+  }))
 }
 
 export default function QuantumPDFChatbot() {
@@ -83,7 +103,12 @@ export default function QuantumPDFChatbot() {
   // Documents (with embeddings) and chat history survive reloads via IndexedDB.
   const [persistence] = useState(() => new SessionPersistence(createIndexedDBStore()))
   const [sessionRestored, setSessionRestored] = useState(false)
+  const [isSharedPreview, setIsSharedPreview] = useState(false)
   const vectorDB = useMemo(() => new VectorDatabaseClient(vectorDBConfig), [vectorDBConfig])
+  const vectorDBRef = useRef(vectorDB)
+  useEffect(() => {
+    vectorDBRef.current = vectorDB
+  }, [vectorDB])
   const [embeddingStatus, setEmbeddingStatus] = useState<{
     active: boolean
     stage: "idle" | "embedding" | "indexing"
@@ -101,10 +126,35 @@ export default function QuantumPDFChatbot() {
     textPreview: "",
     startedAt: null,
   })
-  
 
-  // Check if chat is ready
+  // Check if chat is ready (RAG mode requires docs; direct chat mode only needs a ready provider).
   const isChatReady = modelStatus === "ready" && documents.length > 0
+
+  const syncReembeddedDocuments = useCallback(async () => {
+    const updatedDocs = ragEngine.getDocuments()
+    if (useAppStore.getState().rememberSession) {
+      await Promise.all(updatedDocs.map((doc) => persistence.saveDocument(doc)))
+    }
+    const currentVectorDB = vectorDBRef.current
+    if (currentVectorDB.isRemote && updatedDocs.length > 0) {
+      try {
+        for (const doc of updatedDocs) {
+          const plainChunks = doc.chunks.map((c) => (typeof c === "string" ? c : c.content))
+          const vecDocs = toVectorDocuments({ ...doc, chunks: plainChunks })
+          if (vecDocs.length > 0) {
+            await currentVectorDB.addDocuments(vecDocs)
+          }
+        }
+      } catch (error) {
+        console.warn("Vector DB re-sync failed after re-embedding:", error)
+        addError({
+          type: "warning",
+          title: "Vector DB Sync Warning",
+          message: `Re-embedded locally, but syncing to remote vector store failed: ${error instanceof Error ? error.message : "Unknown error"}`,
+        })
+      }
+    }
+  }, [addError, persistence, ragEngine])
 
   // Warm anydoc's wasm module in the background; it schedules its own idle deferral.
   useEffect(() => {
@@ -119,9 +169,42 @@ export default function QuantumPDFChatbot() {
   }, [ragEngine, vectorDB])
 
   // Restore the previous session once, before anything is saved over it.
+  // Also checks for a shared ?session= transcript preview link (base64url UTF-8).
   useEffect(() => {
     let cancelled = false
     ;(async () => {
+      const params = new URLSearchParams(window.location.search)
+      const sharedParam = params.get("session")
+      if (sharedParam !== null) {
+        const parsed = parseSharedSession(sharedParam, createId)
+        params.delete("session")
+        const cleanUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}${window.location.hash}`
+        window.history.replaceState({}, "", cleanUrl)
+
+        if (parsed.ok) {
+          if (!cancelled) {
+            restoreSession({ documents: [], messages: parsed.messages })
+            setIsSharedPreview(true)
+            addError({
+              type: "info",
+              title: "Shared Transcript Loaded",
+              message: `Loaded ${parsed.messages.length} shared message(s) in preview mode. Your saved history is preserved.`,
+            })
+            setSessionRestored(true)
+          }
+          return
+        }
+
+        if (!cancelled) {
+          addError({
+            type: "error",
+            title: "Invalid Share Link",
+            message: parsed.error,
+          })
+        }
+        // Invalid/corrupt/oversized ?session= falls through to normal IndexedDB restore.
+      }
+
       // Read once at mount: the persisted preference is already hydrated.
       if (!useAppStore.getState().rememberSession) {
         setSessionRestored(true)
@@ -148,14 +231,15 @@ export default function QuantumPDFChatbot() {
     return () => {
       cancelled = true
     }
-  }, [persistence, ragEngine, restoreSession])
+  }, [addError, persistence, ragEngine, restoreSession])
 
   // Save the chat history (debounced; streaming updates a message many times).
+  // Never overwrite saved IndexedDB history with a shared ?session= preview transcript.
   useEffect(() => {
-    if (!sessionRestored || !rememberSession) return
+    if (!sessionRestored || !rememberSession || isSharedPreview) return
     const timer = setTimeout(() => void persistence.saveMessages(messages), 500)
     return () => clearTimeout(timer)
-  }, [messages, persistence, rememberSession, sessionRestored])
+  }, [isSharedPreview, messages, persistence, rememberSession, sessionRestored])
 
   // Turning "remember" off wipes what was saved; turning it on saves what is loaded now.
   useEffect(() => {
@@ -167,14 +251,14 @@ export default function QuantumPDFChatbot() {
     }
   }, [persistence, ragEngine, rememberSession, sessionRestored])
 
-  // Initialize RAG engine with store config. Debounced: aiConfig changes on
-  // every API-key keystroke and slider tick, and each initialize() makes live
-  // API calls. `cancelled` drops results from a run a newer config superseded.
+  // Initialize RAG engine only when connection-defining fields change so dragging
+  // temperature/maxTokens sliders never triggers live API calls.
   useEffect(() => {
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
-        if (aiConfig.apiKey && aiConfig.provider) {
+        const canInit = Boolean(aiConfig.provider && (aiConfig.apiKey || aiConfig.provider === "huggingface"))
+        if (canInit) {
           setModelStatus("loading")
           logger.debug("Initializing RAG engine with config:", {
             provider: aiConfig.provider,
@@ -182,11 +266,15 @@ export default function QuantumPDFChatbot() {
             hasApiKey: !!aiConfig.apiKey
           })
 
-          const { reembeddedDocuments } = await ragEngine.initialize(aiConfig)
+          const { reembeddedDocuments } = await ragEngine.initialize({
+            provider: aiConfig.provider,
+            apiKey: aiConfig.apiKey,
+            model: aiConfig.model,
+            baseUrl: aiConfig.baseUrl,
+          })
           if (cancelled) return
-          if (reembeddedDocuments > 0 && useAppStore.getState().rememberSession) {
-            // New embedding model: persist the re-embedded vectors.
-            await Promise.all(ragEngine.getDocuments().map((doc) => persistence.saveDocument(doc)))
+          if (reembeddedDocuments > 0) {
+            await syncReembeddedDocuments()
           }
           setModelStatus("ready")
           logger.debug("RAG engine initialized successfully")
@@ -210,7 +298,7 @@ export default function QuantumPDFChatbot() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [addError, aiConfig, persistence, ragEngine, setModelStatus]) // Re-initialize when config changes
+  }, [addError, aiConfig.apiKey, aiConfig.baseUrl, aiConfig.model, aiConfig.provider, ragEngine, setModelStatus, syncReembeddedDocuments])
 
   useEffect(() => {
     // Initialize the (memoized) vector database client whenever it is recreated.
@@ -260,6 +348,7 @@ export default function QuantumPDFChatbot() {
       let responseAnswer = ""
       let responseSources: string[] = []
       let responseMeta: Partial<EnhancedQueryResponse> = {}
+      const startTime = nowMs()
 
       if (options?.useContext === false) {
         const client = new AIClient(aiConfig)
@@ -277,7 +366,11 @@ export default function QuantumPDFChatbot() {
         ], (token) => {
           accumulatedContent += token
           updateMessage(assistantId, { content: accumulatedContent })
-        }, undefined, (streamError) => {
+        }, () => {
+          updateMessage(assistantId, {
+            metadata: { responseTime: Math.round(nowMs() - startTime) },
+          })
+        }, (streamError) => {
           updateMessage(assistantId, {
             content: accumulatedContent || "I'm sorry, I encountered an error while generating a response.",
           })
@@ -285,31 +378,33 @@ export default function QuantumPDFChatbot() {
         })
         return // early since streaming handled
       } else {
-      // Get recent conversation history (last 10 messages for context)
-      const recentHistory = messages
-        .slice(-10)
-        .map(msg => ({
-          role: msg.role,
-          content: msg.content
-        }))
+        // Get recent conversation history (last 10 messages for context)
+        const recentHistory = messages
+          .slice(-10)
+          .map(msg => ({
+            role: msg.role,
+            content: msg.content
+          }))
 
-      // Build filters if documentIds provided
-      const filters = options?.documentIds && options.documentIds.length > 0
-        ? { documentIds: options.documentIds }
-        : undefined
+        // Build filters if documentIds provided
+        const filters = options?.documentIds && options.documentIds.length > 0
+          ? { documentIds: options.documentIds }
+          : undefined
 
-      const response = await ragEngine.query(content, {
-        showThinking,
-        complexityLevel: detectedComplexity,
-        tokenBudget: 4000,
-        conversationHistory: recentHistory,
-        filters,
-        fastMode,
-      })
+        const response = await ragEngine.query(content, {
+          showThinking,
+          complexityLevel: detectedComplexity,
+          tokenBudget: 4000,
+          conversationHistory: recentHistory,
+          filters,
+          fastMode,
+        })
         responseAnswer = response.answer
         responseSources = response.sources
         responseMeta = response
       }
+
+      const elapsedMs = Math.round(nowMs() - startTime)
 
       const assistantMessage = {
         id: createId(),
@@ -318,7 +413,7 @@ export default function QuantumPDFChatbot() {
         timestamp: new Date(),
         sources: responseSources,
         metadata: {
-          ...(responseMeta.tokenUsage ? {responseTime: responseMeta.tokenUsage.totalTokens * 2} : {}),
+          responseTime: elapsedMs,
           ...(responseMeta.relevanceScore !== undefined ? {relevanceScore: responseMeta.relevanceScore} : {}),
           ...(responseMeta.retrievedChunks ? {retrievedChunks: responseMeta.retrievedChunks} : {}), // Pass full chunks array
           ...(responseMeta.qualityMetrics ? {qualityMetrics: responseMeta.qualityMetrics} : {}),
@@ -446,18 +541,7 @@ export default function QuantumPDFChatbot() {
 
       // Add to vector database
       logger.debug("🔄 Preparing vector database documents...")
-      const vectorDocuments = document.chunks.map((chunk: string, index: number) => ({
-        id: `${document.id}_${index}`,
-        content: chunk,
-        embedding: document.embeddings[index] || [],
-        metadata: {
-          source: document.name,
-          chunkIndex: index,
-          documentId: document.id,
-          timestamp: document.uploadedAt,
-          ...(typeof document.chunkPages?.[index] === "number" && { page: document.chunkPages[index] }),
-        },
-      }))
+      const vectorDocuments = toVectorDocuments(document)
       logger.debug("- Vector documents prepared:", vectorDocuments.length)
 
       logger.debug("🔄 Adding documents to vector database...")
@@ -537,12 +621,14 @@ export default function QuantumPDFChatbot() {
 
   const handleClearChat = () => {
     if (messages.length > 0 && window.confirm("Are you sure you want to clear the chat history?")) {
+      setIsSharedPreview(false)
       clearMessages()
     }
   }
 
   const handleNewSession = () => {
     if (window.confirm("Start a new session? This will clear the current chat and documents.")) {
+      setIsSharedPreview(false)
       clearMessages()
       clearDocuments()
       ragEngine.clearDocuments()
@@ -555,6 +641,7 @@ export default function QuantumPDFChatbot() {
 
   /** Forget everything: saved IndexedDB data plus the documents and chat of this session. */
   const handleClearSavedData = async () => {
+    setIsSharedPreview(false)
     await persistence.clear()
     ragEngine.clearDocuments()
     clearDocuments()
@@ -563,27 +650,31 @@ export default function QuantumPDFChatbot() {
     addError({ type: "success", title: "Saved data cleared", message: "Documents and chat history were removed from this browser." })
   }
 
-  const handleTestAI = async (config: AIConfig): Promise<boolean> => {
+  const handleTestAI = async (config: AIConfig): Promise<TestConnectionResult> => {
     try {
       setModelStatus("loading")
-      await ragEngine.updateConfig(config)
+      const { reembeddedDocuments } = await ragEngine.updateConfig(config)
+      if (reembeddedDocuments > 0) {
+        await syncReembeddedDocuments()
+      }
       setModelStatus("ready")
-      return true
+      return { ok: true }
     } catch (error) {
       console.error("AI test failed:", error)
       setModelStatus("error")
-      return false
+      return { ok: false, error: error instanceof Error ? error.message : "Failed to connect to AI provider" }
     }
   }
 
-  const handleTestVectorDB = async (config: VectorDBConfig): Promise<boolean> => {
+  const handleTestVectorDB = async (config: VectorDBConfig): Promise<TestConnectionResult> => {
     try {
       const testDB = new VectorDatabaseClient(config)
       await testDB.initialize()
-      return await testDB.testConnection()
+      const ok = await testDB.testConnection()
+      return ok ? { ok: true } : { ok: false, error: "Connection test returned false. Check URL, index/collection, and API key." }
     } catch (error) {
       console.error("Vector DB test failed:", error)
-      return false
+      return { ok: false, error: error instanceof Error ? error.message : "Vector DB connection test failed" }
     }
   }
 
@@ -699,6 +790,7 @@ export default function QuantumPDFChatbot() {
                       <SystemStatus
                         modelStatus={modelStatus}
                         apiConfig={aiConfig}
+                        vectorDBConfig={vectorDBConfig}
                         documents={documents}
                         messages={messages}
                         ragEngine={ragEngine ? ragEngine.getStatus() : {}}
@@ -762,6 +854,7 @@ export default function QuantumPDFChatbot() {
               onNewSession={handleNewSession}
               isProcessing={isProcessing}
               disabled={!isChatReady}
+              canDirectChat={modelStatus === "ready"}
               ragEngine={ragEngine}
               documentContext={documents.map(d => d.chunks?.join('\n') || '').join('\n\n')}
               aiClient={modelStatus === 'ready' ? new AIClient(aiConfig) : undefined}

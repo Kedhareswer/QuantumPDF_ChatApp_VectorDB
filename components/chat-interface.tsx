@@ -81,6 +81,8 @@ interface ChatInterfaceProps {
   onNewSession: () => void
   isProcessing: boolean
   disabled: boolean
+  /** True when the AI provider is ready, allowing direct chat without uploaded documents. */
+  canDirectChat?: boolean
   ragEngine?: Pick<RAGEngine, 'runDiagnostics'> // Add ragEngine prop for diagnostics
   documentContext?: unknown
   aiClient?: unknown
@@ -352,10 +354,12 @@ function MessageContent({ content, onCite }: { content: string; onCite?: (index:
 export function ChatInterface({ 
   messages, 
   onSendMessage, 
+  onAddMessage,
   onClearChat, 
   onNewSession, 
   isProcessing, 
   disabled, 
+  canDirectChat = false,
   ragEngine,
   embeddingStatus,
   isRestoring = false,
@@ -372,8 +376,7 @@ export function ChatInterface({
   // Search mode: smart detection (no explicit controls)
   const [useContext, setUseContext] = useState(true)
   const [selectedDocumentIds, setSelectedDocumentIds] = useState<string[]>([])
-  const [, setPdfViewerOpen] = useState(false)
-  const [, setViewingDocument] = useState<{id: string, page: number} | null>(null)
+  const inputDisabled = disabled && !(canDirectChat && !useContext)
   const scrollAreaRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const messagesEndRef = useRef<HTMLDivElement>(null)
@@ -395,12 +398,10 @@ export function ChatInterface({
   }))
 
   const handleViewPage = (documentId: string, page: number) => {
-    setViewingDocument({ id: documentId, page })
-    setPdfViewerOpen(true)
     const docName = storeDocuments.find(d => d.id === documentId)?.name || 'document'
     toast({
-      title: "PDF Viewer",
-      description: `Opening ${docName} at page ${page}`,
+      title: "Page preview unavailable",
+      description: `Inline PDF viewer isn't available yet (${docName}, page ${page}).`,
     })
   }
 
@@ -431,7 +432,7 @@ export function ChatInterface({
   }
 
   const handleSuggestedQuestion = (question: string) => {
-    if (!isProcessing && !disabled) {
+    if (!isProcessing && !inputDisabled) {
       const options = enhancedOptions.complexityLevel === 'auto' 
         ? { showThinking: enhancedOptions.showThinking, useContext }
         : { 
@@ -607,14 +608,28 @@ ${diagnostics.documents.length === 0
 ---
 *Diagnostic completed at ${new Date().toLocaleString()}*`
 
-      // Add diagnostic message to chat
-
-      // This would need to be passed up to the parent component
-      // For now, just log the results
+      if (onAddMessage) {
+        onAddMessage({
+          id: `diag-${Date.now()}`,
+          role: "assistant",
+          content: diagnosticReport,
+          timestamp: new Date(),
+        })
+      } else {
+        toast({
+          title: "Diagnostics Complete",
+          description: `${diagnostics.systemStatus.documentsCount} doc(s), ${diagnostics.systemStatus.totalChunks} chunk(s), initialized: ${diagnostics.systemStatus.initialized ? "yes" : "no"}`,
+        })
+      }
       logger.debug("Diagnostic report generated:", diagnosticReport)
       
     } catch (error) {
       console.error("Diagnostic failed:", error)
+      toast({
+        title: "Diagnostics Failed",
+        description: error instanceof Error ? error.message : "Failed to run diagnostics",
+        variant: "destructive",
+      })
     } finally {
       setIsRunningDiagnostics(false)
     }
@@ -1138,7 +1153,7 @@ ${diagnostics.documents.length === 0
             {/* One box: textarea grows with content (field-sizing), send button sits inside */}
             <div
               className={`flex items-end gap-2 border-2 border-black bg-white p-1.5 pl-3 transition-shadow focus-within:shadow-[4px_4px_0_0_#000] ${
-                disabled ? "bg-gray-50" : ""
+                inputDisabled ? "bg-gray-50" : ""
               }`}
             >
               <Textarea
@@ -1147,15 +1162,23 @@ ${diagnostics.documents.length === 0
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={disabled ? "Add a provider and a document to start" : "Ask anything about your documents…"}
-                disabled={disabled || isProcessing}
+                placeholder={
+                  inputDisabled
+                    ? canDirectChat
+                      ? "Upload a document or turn off 'Use Document Context' in Enhanced AI Settings"
+                      : "Add a provider and a document to start"
+                    : useContext
+                      ? "Ask anything about your documents…"
+                      : "Ask anything (direct chat, no document context)…"
+                }
+                disabled={inputDisabled || isProcessing}
                 aria-label="Message"
                 className="flex-1 min-w-0 min-h-10 max-h-40 [field-sizing:content] resize-none border-0 shadow-none rounded-none bg-transparent px-0 py-2 text-sm md:text-[15px] leading-6 focus-visible:ring-0 focus-visible:ring-offset-0 disabled:cursor-not-allowed"
                 rows={1}
               />
               <Button
                 type="submit"
-                disabled={(disabled || isProcessing) || !input.trim()}
+                disabled={(inputDisabled || isProcessing) || !input.trim()}
                 className="shrink-0 h-10 w-10 sm:w-auto sm:px-4 rounded-none border-2 border-black bg-black text-white hover:bg-white hover:text-black disabled:bg-gray-200 disabled:border-gray-200 disabled:text-gray-400 disabled:opacity-100 gap-2"
                 aria-label="Send message"
               >

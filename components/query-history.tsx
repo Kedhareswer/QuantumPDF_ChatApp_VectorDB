@@ -181,7 +181,7 @@ export function QueryHistory({ onSelectQuery, className = "" }: QueryHistoryProp
             </div>
           )}
 
-          <ScrollArea className="flex-1 h-[calc(100vh-140px)]">
+          <ScrollArea className="flex-1 h-[calc(100dvh-140px)]">
             {filteredHistory.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-full p-8 text-center">
                 <History className="w-12 h-12 text-gray-300 mb-4" />

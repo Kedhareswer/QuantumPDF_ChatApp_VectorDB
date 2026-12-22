@@ -48,6 +48,32 @@ function getMetadata(doc: Document): DocumentMetadata | undefined {
   return metadata && typeof metadata === "object" ? (metadata as DocumentMetadata) : undefined
 }
 
+/**
+ * Produces collision-free, traversal-safe ZIP entry names from document names.
+ */
+export function buildSafeZipEntryNames(docs: ReadonlyArray<{ name?: string }>): string[] {
+  const used = new Set<string>()
+  return docs.map((doc) => {
+    const rawName = String(doc.name ?? "document")
+    const leaf = rawName.split(/[\\/]/).pop() ?? "document"
+    const withoutControls = leaf.replace(/[\x00-\x1f\x7f]/g, "")
+    const withoutExt = withoutControls.replace(/\.[^.]+$/, "")
+    const safeBase = withoutExt
+      .replace(/[<>:"|?*]/g, "_")
+      .replace(/^\.+/, "")
+      .trim() || "document"
+
+    let candidate = `${safeBase}_extracted.txt`
+    let suffix = 2
+    while (used.has(candidate.toLowerCase())) {
+      candidate = `${safeBase}_${suffix}_extracted.txt`
+      suffix++
+    }
+    used.add(candidate.toLowerCase())
+    return candidate
+  })
+}
+
 interface DocumentLibraryProps {
   documents: Document[]
   onRemoveDocument: (id: string) => void
@@ -119,10 +145,12 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
       let filename = ""
       let mimeType = ""
 
+      const baseName = doc.name.replace(/\.[^.]+$/, "")
+
       switch (format) {
         case 'txt':
           content = doc.content
-          filename = `${doc.name.replace(/\.pdf$/i, "")}_extracted.txt`
+          filename = `${baseName}_extracted.txt`
           mimeType = "text/plain"
           break
 
@@ -138,7 +166,7 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
             },
             exportedAt: new Date().toISOString()
           }, null, 2)
-          filename = `${doc.name.replace(/\.pdf$/i, "")}_data.json`
+          filename = `${baseName}_data.json`
           mimeType = "application/json"
           break
 
@@ -153,7 +181,7 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
             content += `${chunk}\n\n`
             content += '---\n\n'
           })
-          filename = `${doc.name.replace(/\.pdf$/i, "")}_chunks.md`
+          filename = `${baseName}_chunks.md`
           mimeType = "text/markdown"
           break
       }
@@ -182,13 +210,16 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
     }
   }
 
+  const getDocumentSize = (doc: Document) => {
+    const meta = getMetadata(doc)
+    return meta?.fileSize || meta?.size || 0
+  }
+
   const handleBulkExportJSON = async () => {
     setExportOperation("json")
     setIsBulkExporting(true)
 
     try {
-      await new Promise(resolve => setTimeout(resolve, 1500))
-
       const libraryData = {
         metadata: {
           exportDate: new Date().toISOString(),
@@ -199,7 +230,7 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
         documents: documents.map(doc => ({
           id: doc.id,
           name: doc.name,
-          size: getMetadata(doc)?.size || 0,
+          size: getDocumentSize(doc),
           type: getMetadata(doc)?.type || "unknown",
           uploadedAt: doc.uploadedAt,
           chunks: doc.chunks || [],
@@ -243,8 +274,6 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
     setIsBulkExporting(true)
 
     try {
-      await new Promise(resolve => setTimeout(resolve, 1200))
-
       let markdown = `# QuantumPDF Document Library\n\n`
       markdown += `**Export Date:** ${new Date().toLocaleDateString()}\n`
       markdown += `**Total Documents:** ${documents.length}\n`
@@ -253,7 +282,7 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
 
       documents.forEach((doc, index) => {
         markdown += `## ${index + 1}. ${doc.name}\n\n`
-        markdown += `- **Size:** ${formatFileSize(getMetadata(doc)?.size || 0)}\n`
+        markdown += `- **Size:** ${formatFileSize(getDocumentSize(doc))}\n`
         markdown += `- **Type:** ${getMetadata(doc)?.type || "unknown"}\n`
         markdown += `- **Uploaded:** ${new Date(doc.uploadedAt).toLocaleDateString()}\n`
         markdown += `- **Chunks:** ${doc.chunks?.length || 0}\n`
@@ -273,10 +302,10 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
       const a = document.createElement('a')
       a.href = url
       a.download = `quantum-pdf-library-${new Date().toISOString().split('T')[0]}.md`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
 
       toast({
         title: "Library Exported",
@@ -308,9 +337,9 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
       switch (format) {
         case 'json':
           await handleBulkExportJSON()
-          break
+          return
 
-        case 'combined':
+        case 'combined': {
           let combinedContent = `# QuantumPDF Document Library Export\n\n`
           combinedContent += `**Exported:** ${new Date().toLocaleString()}\n`
           combinedContent += `**Total Documents:** ${documents.length}\n`
@@ -337,15 +366,33 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
           document.body.removeChild(mdLink)
           URL.revokeObjectURL(mdUrl)
           break
+        }
 
-        case 'zip':
-          // Note: For a real ZIP implementation, you'd use a library like JSZip
-          toast({
-            title: "ZIP Export Not Available",
-            description: "Please use JSON or Combined export for now. ZIP functionality requires additional setup.",
-            variant: "destructive"
-          })
-          return
+        case 'zip': {
+          setExportOperation("zip")
+          setIsBulkExporting(true)
+          try {
+            const { default: JSZip } = await import("jszip")
+            const zip = new JSZip()
+            const entryNames = buildSafeZipEntryNames(documents)
+            documents.forEach((doc, index) => {
+              zip.file(entryNames[index], doc.content || "")
+            })
+            const zipBlob = await zip.generateAsync({ type: "blob" })
+            const zipUrl = URL.createObjectURL(zipBlob)
+            const zipLink = document.createElement("a")
+            zipLink.href = zipUrl
+            zipLink.download = `quantum-pdf-library-${new Date().toISOString().split('T')[0]}.zip`
+            document.body.appendChild(zipLink)
+            zipLink.click()
+            document.body.removeChild(zipLink)
+            URL.revokeObjectURL(zipUrl)
+          } finally {
+            setIsBulkExporting(false)
+            setExportOperation(null)
+          }
+          break
+        }
       }
 
       toast({
@@ -375,7 +422,7 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
           <FileText className="w-16 h-16 mx-auto text-gray-400 mb-6" />
           <h2 className="text-hierarchy-2 text-gray-900 mb-3">NO DOCUMENTS</h2>
           <p className="text-gray-600 text-base leading-relaxed max-w-md mx-auto">
-            Upload PDF documents to start building your knowledge base and enable AI-powered document analysis
+            Upload PDF, Word, Slides, Sheets, EPUB, or CSV documents to start building your knowledge base
           </p>
         </div>
       </div>
@@ -423,7 +470,7 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
                       </DropdownMenuItem>
                       <DropdownMenuItem onClick={() => handleBulkExport('zip')}>
                         <FileArchive className="w-4 h-4 mr-2" />
-                        ZIP Archive (Soon)
+                        ZIP Archive (.zip)
                       </DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -436,45 +483,45 @@ export function DocumentLibrary({ documents, onRemoveDocument, isLoading = false
           <CollapsibleContent>
               <CardContent className="p-2.5 space-y-3">
                 {/* Main Statistics Grid */}
-                <div className="grid grid-cols-2 gap-2.5">
-                <div className="bg-gradient-to-br from-blue-50 to-blue-100 p-2 rounded-lg border border-blue-200 min-w-0 overflow-hidden">
-                  <div className="flex items-center justify-center mb-1">
-                    <FileText className="w-4 h-4 text-blue-600 mr-1" />
-                    <span className="text-[10px] font-bold text-blue-600 uppercase">DOCS</span>
-                </div>
-                  <div className="text-base leading-tight font-bold text-blue-700 text-center whitespace-nowrap">{documents.length}</div>
-                  <div className="text-[11px] text-blue-600 text-center">Files</div>
-                </div>
-                
-                <div className="bg-gradient-to-br from-green-50 to-green-100 p-2 rounded-lg border border-green-200 min-w-0 overflow-hidden">
-                  <div className="flex items-center justify-center mb-1">
-                    <Hash className="w-4 h-4 text-green-600 mr-1" />
-                    <span className="text-[10px] font-bold text-green-600 uppercase">CHUNKS</span>
+                <div className="grid grid-cols-2 gap-px bg-black border border-black">
+                  <div className="bg-white p-2 min-w-0 overflow-hidden">
+                    <div className="flex items-center justify-center mb-1">
+                      <FileText className="w-3.5 h-3.5 text-black mr-1" />
+                      <span className="font-mono text-[10px] font-bold text-gray-600 uppercase">DOCS</span>
+                    </div>
+                    <div className="text-base leading-tight font-bold text-black text-center whitespace-nowrap">{documents.length}</div>
+                    <div className="text-[11px] text-gray-500 text-center">Files</div>
                   </div>
-                  <div className="text-base leading-tight font-bold text-green-700 text-center whitespace-nowrap">{getTotalChunks()}</div>
-                  <div className="text-[11px] text-green-600 text-center">Segments</div>
-                </div>
-                
-                <div className="bg-gradient-to-br from-purple-50 to-purple-100 p-2 rounded-lg border border-purple-200 min-w-0 overflow-hidden">
-                  <div className="flex items-center justify-center mb-1">
-                    <Archive className="w-4 h-4 text-purple-600 mr-1" />
-                    <span className="text-[10px] font-bold text-purple-600 uppercase">SIZE</span>
+                  
+                  <div className="bg-white p-2 min-w-0 overflow-hidden">
+                    <div className="flex items-center justify-center mb-1">
+                      <Hash className="w-3.5 h-3.5 text-black mr-1" />
+                      <span className="font-mono text-[10px] font-bold text-gray-600 uppercase">CHUNKS</span>
+                    </div>
+                    <div className="text-base leading-tight font-bold text-black text-center whitespace-nowrap">{getTotalChunks()}</div>
+                    <div className="text-[11px] text-gray-500 text-center">Segments</div>
                   </div>
-                  <div className="text-base leading-tight font-bold text-purple-700 text-center break-words">{formatFileSize(getTotalSize())}</div>
-                  <div className="text-[11px] text-purple-600 text-center">Total</div>
-                </div>
-                
-                <div className="bg-gradient-to-br from-orange-50 to-orange-100 p-2 rounded-lg border border-orange-200 min-w-0 overflow-hidden">
-                  <div className="flex items-center justify-center mb-1">
-                    <Zap className="w-4 h-4 text-orange-600 mr-1" />
-                    <span className="text-[10px] font-bold text-orange-600 uppercase">QUALITY</span>
+                  
+                  <div className="bg-white p-2 min-w-0 overflow-hidden">
+                    <div className="flex items-center justify-center mb-1">
+                      <Archive className="w-3.5 h-3.5 text-black mr-1" />
+                      <span className="font-mono text-[10px] font-bold text-gray-600 uppercase">SIZE</span>
+                    </div>
+                    <div className="text-base leading-tight font-bold text-black text-center break-words">{formatFileSize(getTotalSize())}</div>
+                    <div className="text-[11px] text-gray-500 text-center">Total</div>
                   </div>
-                  <div className="text-base leading-tight font-bold text-orange-700 text-center whitespace-nowrap">
-                    {documents.length > 0 ? Math.round(documents.reduce((sum, doc) => sum + getConfidenceScore(doc), 0) / documents.length * 100) : 0}%
+                  
+                  <div className="bg-white p-2 min-w-0 overflow-hidden">
+                    <div className="flex items-center justify-center mb-1">
+                      <Zap className="w-3.5 h-3.5 text-black mr-1" />
+                      <span className="font-mono text-[10px] font-bold text-gray-600 uppercase">QUALITY</span>
+                    </div>
+                    <div className="text-base leading-tight font-bold text-black text-center whitespace-nowrap">
+                      {documents.length > 0 ? Math.round(documents.reduce((sum, doc) => sum + getConfidenceScore(doc), 0) / documents.length * 100) : 0}%
+                    </div>
+                    <div className="text-[11px] text-gray-500 text-center">Confidence</div>
                   </div>
-                  <div className="text-[11px] text-orange-600 text-center">Confidence</div>
                 </div>
-              </div>
               
               {documents.length > 0 && (
                 <div className="pt-3 border-t border-gray-200">

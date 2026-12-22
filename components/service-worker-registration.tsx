@@ -16,14 +16,30 @@ export function ServiceWorkerRegistration() {
       // wiped whatever the user had started (e.g. a half-typed API key).
       let userAcceptedUpdate = false
 
+      let updateInterval: ReturnType<typeof setInterval> | undefined
+      let refreshing = false
+      let cancelled = false
+
+      const handleControllerChange = () => {
+        if (userAcceptedUpdate && !refreshing) {
+          refreshing = true
+          window.location.reload()
+        }
+      }
+
+      const handleMessage = (event: MessageEvent) => {
+        logger.debug('Message from service worker:', event.data)
+      }
+
       // Register service worker
       navigator.serviceWorker
         .register('/sw.js')
         .then((registration) => {
+          if (cancelled) return
           logger.debug('Service Worker registered:', registration)
 
           // Check for updates periodically
-          setInterval(() => {
+          updateInterval = setInterval(() => {
             registration.update()
           }, 1000 * 60 * 60) // Check every hour
 
@@ -41,7 +57,6 @@ export function ServiceWorkerRegistration() {
                   if (confirm('New version available! Reload to update?')) {
                     userAcceptedUpdate = true
                     newWorker.postMessage({ type: 'SKIP_WAITING' })
-                    window.location.reload()
                   }
                 }
               })
@@ -49,22 +64,21 @@ export function ServiceWorkerRegistration() {
           })
         })
         .catch((error) => {
-          console.error('Service Worker registration failed:', error)
+          if (!cancelled) console.error('Service Worker registration failed:', error)
         })
 
       // Handle service worker updates
-      let refreshing = false
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (userAcceptedUpdate && !refreshing) {
-          refreshing = true
-          window.location.reload()
-        }
-      })
+      navigator.serviceWorker.addEventListener('controllerchange', handleControllerChange)
 
       // Listen for messages from service worker
-      navigator.serviceWorker.addEventListener('message', (event) => {
-        logger.debug('Message from service worker:', event.data)
-      })
+      navigator.serviceWorker.addEventListener('message', handleMessage)
+
+      return () => {
+        cancelled = true
+        if (updateInterval) clearInterval(updateInterval)
+        navigator.serviceWorker.removeEventListener('controllerchange', handleControllerChange)
+        navigator.serviceWorker.removeEventListener('message', handleMessage)
+      }
     }
   }, [])
 

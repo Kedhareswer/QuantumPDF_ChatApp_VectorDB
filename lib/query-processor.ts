@@ -42,6 +42,10 @@ export interface CachedResponse {
     confidenceScore: number
     finalRating: number
   }
+  groundednessScore?: number
+  hallucinationDetected?: boolean
+  verifiedClaims?: { total: number; supported: number; unsupportedClaims: string[] }
+  warnings?: string[]
 }
 
 export interface QueryAnalysis {

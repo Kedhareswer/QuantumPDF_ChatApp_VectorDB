@@ -8,6 +8,7 @@ import { useMemo } from "react"
 interface SystemStatusProps {
   modelStatus: "loading" | "ready" | "error" | "config"
   apiConfig: unknown
+  vectorDBConfig?: unknown
   documents: unknown[]
   messages: unknown[]
   ragEngine: unknown
@@ -45,6 +46,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 export function SystemStatus({
   modelStatus = "config",
   apiConfig = {},
+  vectorDBConfig = {},
   documents = [],
   messages = [],
   ragEngine = {},
@@ -54,6 +56,7 @@ export function SystemStatus({
 
   const rag = asRecord(ragEngine)
   const ai = asRecord(apiConfig)
+  const vdb = asRecord(vectorDBConfig)
 
   const stats = useMemo(() => {
     const assistantMessages = safeMessages.filter((m) => asRecord(m).role === "assistant")
@@ -171,7 +174,7 @@ export function SystemStatus({
           <Stat label="Initialized">{engineInitialized ? "YES" : "NO"}</Stat>
           <Stat label="Healthy">{engineHealthy ? "YES" : "NO"}</Stat>
           <Stat label="Cache hit rate">{Number(queryCache.hitRate || 0).toFixed(2)}</Stat>
-          <Stat label="Vector mode" mono>{String(asRecord(ai).provider || "-")}</Stat>
+          <Stat label="Vector mode" mono>{String(vdb.provider || "local")}</Stat>
         </StatGrid>
       </Panel>
     </div>

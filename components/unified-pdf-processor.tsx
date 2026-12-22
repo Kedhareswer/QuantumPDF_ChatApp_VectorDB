@@ -199,6 +199,9 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
         metadata: {
           ...meta,
           fileSize: file.size,
+          ...("advancedChunks" in result && result.advancedChunks
+            ? { advancedChunks: result.advancedChunks }
+            : {}),
         },
       }
 
@@ -244,8 +247,13 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
         message: `${successMessage} - ${result.chunks.length} chunks created`,
       })
 
-      // Clear file after successful processing
-      handleRemoveFile()
+      // Clear only the selected file input so processingStats & preview images remain visible.
+      setFile(null)
+      setError(null)
+      setRetryCount(0)
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ""
+      }
     } catch (error) {
       console.error("Error processing document:", error)
       const errorMessage = error instanceof Error ? error.message : "Unknown error occurred"
@@ -552,10 +560,10 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
                 <div className="border-t border-gray-300 pt-3 mt-3">
                   <h5 className="text-xs font-medium text-blue-700 mb-2 flex items-center">
                     <ImageIcon className="w-3 h-3 mr-1" />
-                    Page Previews ({processingStats.previewImages.length})
+                    {processingStats.imagePreviewCount > 0 ? "Page Previews" : "Extracted Images"} ({processingStats.previewImages.length})
                   </h5>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-                    {processingStats.previewImages.map((preview: PreviewImage) => (
+                    {processingStats.previewImages.map((preview: ExtractedImage) => (
                       <div key={preview.id} className="border rounded bg-white shadow-sm overflow-hidden">
                         <Image
                           src={preview.dataUrl}
@@ -566,7 +574,7 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
                           unoptimized
                         />
                         <div className="text-[10px] sm:text-xs p-1 text-center text-gray-600">
-                          Page {preview.pageNumber ?? "?"}
+                          {preview.pageNumber ? `Page ${preview.pageNumber}` : (preview.altText || "Image")}
                         </div>
                       </div>
                     ))}
@@ -626,9 +634,3 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
   </div>
   )
 }
-  interface PreviewImage {
-    id: string
-    dataUrl: string
-    altText?: string
-    pageNumber?: number
-  }

@@ -299,12 +299,9 @@ export class TelemetryCollector {
     })
   }
 
-  // Track cache performance
+  // Track cache performance (counters are incremented in updateMetrics via record)
   trackCacheHit(cacheType: string): void {
     if (!this.enabled) return
-
-    const current = this.cacheHits.get(cacheType) || 0
-    this.cacheHits.set(cacheType, current + 1)
 
     this.record({
       category: 'cache',
@@ -315,9 +312,6 @@ export class TelemetryCollector {
 
   trackCacheMiss(cacheType: string): void {
     if (!this.enabled) return
-
-    const current = this.cacheMisses.get(cacheType) || 0
-    this.cacheMisses.set(cacheType, current + 1)
 
     this.record({
       category: 'cache',
@@ -479,14 +473,15 @@ export class TelemetryCollector {
 
   // Helper methods
   private updateMetrics(event: TelemetryEvent): void {
-    // Additional metric updates based on event
+    // Additional metric updates based on event (avoid calling trackCacheHit/Miss
+    // which call record() -> updateMetrics() and cause infinite recursion).
     if (event.category === 'cache') {
       const metaType = event.metadata?.type
       const cacheType = typeof metaType === 'string' && metaType ? metaType : 'unknown'
       if (event.action === 'hit') {
-        this.trackCacheHit(cacheType)
+        this.cacheHits.set(cacheType, (this.cacheHits.get(cacheType) || 0) + 1)
       } else if (event.action === 'miss') {
-        this.trackCacheMiss(cacheType)
+        this.cacheMisses.set(cacheType, (this.cacheMisses.get(cacheType) || 0) + 1)
       }
     }
   }

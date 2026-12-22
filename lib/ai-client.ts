@@ -66,6 +66,8 @@ interface ProviderSpec {
   embeddings: boolean
   /** Name of the output-token field on /chat/completions. */
   tokenParam?: "max_tokens" | "max_completion_tokens"
+  /** Per-provider batch size override for embeddings requests (defaults to EMBEDDING_BATCH_SIZE). */
+  embeddingBatchSize?: number
   headers?: Record<string, string>
 }
 
@@ -73,27 +75,42 @@ const PROVIDER_SPECS: Record<AIProvider, ProviderSpec> = {
   openai: { protocol: "openai", baseUrl: "https://api.openai.com/v1", embeddings: true, tokenParam: "max_completion_tokens" },
   anthropic: { protocol: "anthropic", baseUrl: "https://api.anthropic.com", embeddings: false },
   googleai: { protocol: "gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta", embeddings: true },
-  // Vertex speaks the same generateContent shape; baseUrl must carry the project
-  // path and apiKey is an OAuth access token (see geminiUrl).
+  // Hidden from UI: Vertex AI (rebranded "Gemini platform" / "Gemini Enterprise Agent Platform")
+  // requires either Full Mode (PROJECT_ID + LOCATION + OAuth2 Bearer/ADC) or Express Mode
+  // (Pre-GA API key via `x-goog-api-key` on https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent,
+  // 90-day limit, tight quotas, no confirmed embeddings API). Browser CORS is also unverified.
   vertex: { protocol: "gemini", baseUrl: "", embeddings: false },
   huggingface: { protocol: "huggingface", baseUrl: "https://router.huggingface.co/v1", embeddings: true },
   groq: { protocol: "openai", baseUrl: "https://api.groq.com/openai/v1", embeddings: false },
   openrouter: {
     protocol: "openai",
     baseUrl: "https://openrouter.ai/api/v1",
-    embeddings: false,
+    embeddings: true,
     headers: { "HTTP-Referer": "https://quantumpdf-chatapp.com", "X-Title": "QuantumPDF ChatApp" },
   },
   aiml: { protocol: "openai", baseUrl: "https://api.aimlapi.com/v1", embeddings: true },
   deepinfra: { protocol: "openai", baseUrl: "https://api.deepinfra.com/v1/openai", embeddings: true },
+  // Note: DeepSeek thinking mode silently ignores temperature/penalties and returns CoT in reasoning_content
+  // (which must be echoed back on subsequent turns if `tools` is provided).
   deepseek: { protocol: "openai", baseUrl: "https://api.deepseek.com", embeddings: false },
   mistral: { protocol: "openai", baseUrl: "https://api.mistral.ai/v1", embeddings: true },
-  perplexity: { protocol: "openai", baseUrl: "https://api.perplexity.ai/router/v1", embeddings: false },
+  // Perplexity Orchestrator API replaced /router/v1. Embeddings (/v1/embeddings) are NOT enabled
+  // here because they require input_type + base64_int8/base64_binary (HTTP 400 on float).
+  perplexity: { protocol: "openai", baseUrl: "https://api.perplexity.ai/orchestrator/v1", embeddings: false },
   xai: { protocol: "openai", baseUrl: "https://api.x.ai/v1", embeddings: false },
-  alibaba: { protocol: "openai", baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", embeddings: true },
+  // Hidden from default UI dropdown until live chat-completions CORS preflight is verified.
+  // Alibaba caps text-embedding-v4 at 10 rows/request (qwen3.7-text-embedding at 20 rows/request).
+  // Singapore accounts may migrate to https://{WorkspaceId}.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1.
+  alibaba: {
+    protocol: "openai",
+    baseUrl: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+    embeddings: true,
+    embeddingBatchSize: 10,
+  },
+  // Hidden from UI: MiniMax browser CORS is unverified; temperature is fixed at 1 and M4 requires adaptive thinking.
   minimax: { protocol: "openai", baseUrl: "https://api.minimax.io/v1", embeddings: false, tokenParam: "max_completion_tokens" },
   fireworks: { protocol: "openai", baseUrl: "https://api.fireworks.ai/inference/v1", embeddings: true },
-  cerebras: { protocol: "openai", baseUrl: "https://api.cerebras.ai/v1", embeddings: false },
+  cerebras: { protocol: "openai", baseUrl: "https://api.cerebras.ai/v1", embeddings: false, tokenParam: "max_completion_tokens" },
 }
 
 /** Whether the provider has a real embeddings API (vs. the local lexical fallback). */
@@ -105,23 +122,23 @@ export function providerSupportsEmbeddings(provider: AIProvider): boolean {
 // MODEL TABLES
 // ============================================================================
 
-// Checked against official provider docs, October 2026.
+// Checked against official provider docs, December 2026.
 export const PROVIDER_DEFAULT_TEXT_MODELS: Record<AIProvider, string> = {
   huggingface: "openai/gpt-oss-120b",
-  openai: "gpt-5.6-terra",
-  anthropic: "claude-sonnet-5-5",
-  aiml: "google/gemini-3-6-flash",
+  openai: "gpt-6-luna",
+  anthropic: "claude-sonnet-5-6",
+  aiml: "google/gemini-3-8-flash",
   groq: "openai/gpt-oss-120b",
-  openrouter: "openai/gpt-5.6-luna",
-  deepinfra: "deepseek-ai/DeepSeek-V4-Flash-0731",
+  openrouter: "openai/gpt-6-luna",
+  deepinfra: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
   deepseek: "deepseek-flash",
-  googleai: "gemini-3.5-flash-lite",
-  vertex: "gemini-3.5-flash-lite",
+  googleai: "gemini-helium",
+  vertex: "gemini-helium",
   mistral: "mistral-small-latest",
   perplexity: "perplexity/kimi-k3",
   xai: "grok-4.3",
-  alibaba: "qwen3.8-max",
-  minimax: "MiniMax-M3",
+  alibaba: "qwen4-max",
+  minimax: "MiniMax-M4",
   fireworks: "accounts/fireworks/models/deepseek-v4p1-flash",
   cerebras: "gpt-oss-120b",
 }
@@ -129,12 +146,14 @@ export const PROVIDER_DEFAULT_TEXT_MODELS: Record<AIProvider, string> = {
 export const PROVIDER_DEFAULT_EMBEDDING_MODELS: Partial<Record<AIProvider, string>> = {
   huggingface: "Qwen/Qwen3-Embedding-0.6B",
   openai: "text-embedding-3-small",
+  openrouter: "openai/text-embedding-3-small",
   aiml: "openai/text-embedding-3-small",
   googleai: "gemini-embedding-001",
-  fireworks: "nomic-ai/nomic-embed-text-v1.5",
+  // Fireworks docs cite both `fireworks/qwen3-embedding-8b` and `accounts/fireworks/models/qwen3-embedding-8b`.
+  fireworks: "fireworks/qwen3-embedding-8b",
   deepinfra: "Qwen/Qwen3-Embedding-0.6B",
   mistral: "mistral-embed",
-  alibaba: "text-embedding-v4",
+  alibaba: "qwen3.7-text-embedding",
 }
 
 /**
@@ -156,6 +175,8 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "gemini-3-pro": "gemini-3.1-pro-preview",
     "gemini-3-pro-preview": "gemini-3.1-pro-preview",
     "gemini-2.0-flash": "gemini-3.5-flash-lite",
+    // Deprecated 2026-12-15; auto-routes to gemini-4-carbon
+    "gemini-4-argon": "gemini-4-carbon",
     // Shuts down 2027-05-07
     "gemini-3.1-flash-lite": "gemini-3.5-flash-lite",
     // Restricted to existing users; Vertex retires them 2026-10-20
@@ -170,6 +191,8 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "gpt-4-turbo": "gpt-5.6-sol",
     o1: "gpt-5.6-sol",
     // Shut down 2026-12-11
+    "gpt-5": "gpt-6-luna",
+    "gpt-5-2025-08-07": "gpt-6-luna",
     "gpt-5-pro": "gpt-5.6-sol",
     "gpt-5-mini": "gpt-5.6-terra",
     "gpt-5-nano": "gpt-5.6-luna",
@@ -179,23 +202,27 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "gpt-5.1": "gpt-6-sol",
   },
   anthropic: {
-    // Superseded by the 5.5 generation at the same or lower price.
-    "claude-sonnet-5": "claude-sonnet-5-5",
-    "claude-opus-5": "claude-opus-5-5",
-    "claude-fable-5": "claude-fable-5-1",
-    "claude-opus-4-8": "claude-opus-5-5",
-    "claude-sonnet-4-6": "claude-sonnet-5-5",
+    // Superseded by 5.2 / 5.6 (note: claude-opus-5-5 stays offered for ZDR-eligible orgs).
+    "claude-fable-5-1": "claude-fable-5-2",
+    "claude-fable-5": "claude-fable-5-2",
+    "claude-sonnet-5-5": "claude-sonnet-5-6",
+    "claude-sonnet-5": "claude-sonnet-5-6",
+    "claude-opus-5": "claude-opus-5-6",
+    "claude-opus-4-8": "claude-opus-5-6",
+    "claude-sonnet-4-6": "claude-sonnet-5-6",
+    // Retired 2026-11-30
+    "claude-sonnet-4-5": "claude-sonnet-5-6",
     // Retiring no sooner than 2026-10-15.
     "claude-haiku-4-5": "claude-haiku-5-5",
     // These two ids carried a 20250514 suffix that never existed for 4.5.
-    "claude-sonnet-4-5-20250514": "claude-sonnet-5-5",
+    "claude-sonnet-4-5-20250514": "claude-sonnet-5-6",
     "claude-haiku-4-5-20250514": "claude-haiku-5-5",
     // Retired per the official deprecations table.
-    "claude-sonnet-4-20250514": "claude-sonnet-5-5",
-    "claude-3-5-sonnet-20241022": "claude-sonnet-5-5",
+    "claude-sonnet-4-20250514": "claude-sonnet-5-6",
+    "claude-3-5-sonnet-20241022": "claude-sonnet-5-6",
     "claude-3-5-haiku-20241022": "claude-haiku-5-5",
     "claude-3-5-haiku-latest": "claude-haiku-5-5",
-    "claude-3-opus-20240229": "claude-opus-5-5",
+    "claude-3-opus-20240229": "claude-opus-5-6",
   },
   deepseek: {
     // deepseek-chat / deepseek-reasoner shut down 2026-07-24. deepseek-v4-flash is a
@@ -212,7 +239,7 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "llama-3.1-8b-instant": "openai/gpt-oss-20b",
     "meta-llama/llama-4-maverick-17b-128e-instruct": "openai/gpt-oss-120b",
     "meta-llama/llama-4-scout-17b-16e-instruct": "openai/gpt-oss-20b",
-    "moonshotai/kimi-k2-instruct-0905": "minimaxai/minimax-m2.7",
+    "moonshotai/kimi-k2-instruct-0905": "openai/gpt-oss-120b",
     "qwen/qwen3-32b": "qwen/qwen3.8-27b",
     // Retired 2026-09-14
     "qwen/qwen3.6-27b": "qwen/qwen3.8-27b",
@@ -226,9 +253,10 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "llama-3.1-sonar-huge-128k-online": "perplexity/kimi-k3",
     sonar: "perplexity/kimi-k3",
     "sonar-pro": "perplexity/kimi-k3",
-    "sonar-reasoning": "perplexity/glm-5.2",
-    "sonar-reasoning-pro": "perplexity/glm-5.2",
-    "sonar-deep-research": "perplexity/glm-5.2",
+    "sonar-reasoning": "perplexity/glm-5.3",
+    "sonar-reasoning-pro": "perplexity/glm-5.3",
+    "sonar-deep-research": "perplexity/glm-5.3",
+    "perplexity/glm-5.2": "perplexity/glm-5.3",
   },
   xai: {
     "grok-beta": "grok-4.3",
@@ -245,7 +273,9 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
   },
   mistral: {
     "mistral-large-2512": "mistral-large-latest",
-    "mistral-medium-2508": "mistral-medium-latest",
+    // Deprecated Oct 31, 2026 -> Apr 30, 2027
+    "mistral-medium-latest": "mistral-large-latest",
+    "mistral-medium-2508": "mistral-large-latest",
     "mistral-small-2506": "mistral-small-latest",
     "ministral-3-14b-2512": "ministral-14b-latest",
     "ministral-3-8b-2512": "ministral-8b-latest",
@@ -255,7 +285,7 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "ministral-3-8b-latest": "ministral-8b-latest",
     "ministral-3-3b-latest": "ministral-3b-latest",
     "codestral-2508": "codestral-latest",
-    "magistral-medium-2509": "mistral-medium-latest",
+    "magistral-medium-2509": "mistral-large-latest",
     "magistral-small-2509": "mistral-small-latest",
     "pixtral-large-latest": "mistral-large-latest",
   },
@@ -270,20 +300,21 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
   fireworks: {
     "accounts/fireworks/models/llama-v3p3-70b-instruct": "accounts/fireworks/models/deepseek-v4p1-flash",
     "accounts/fireworks/models/deepseek-v3p1": "accounts/fireworks/models/deepseek-v4p1-flash",
-    // deepseek-v4-flash and its 0731 snapshot left serverless; V4.1 Flash replaces both.
+    // Decommissioned on serverless (Aug–Nov 2026)
     "accounts/fireworks/models/deepseek-v4-flash": "accounts/fireworks/models/deepseek-v4p1-flash",
     "accounts/fireworks/models/deepseek-v4-flash-0731": "accounts/fireworks/models/deepseek-v4p1-flash",
-    "accounts/fireworks/models/kimi-k2-instruct-0905": "accounts/fireworks/models/kimi-k2p6",
-    // Kimi K3 is served only through routers, not as a bare model id.
-    "accounts/fireworks/models/kimi-k3": "accounts/fireworks/models/kimi-k2p6",
-    "accounts/fireworks/models/qwen3-235b-a22b": "accounts/fireworks/models/glm-5p2",
-    "accounts/fireworks/models/qwen3-32b": "accounts/fireworks/models/glm-5p2",
-    "accounts/fireworks/models/qwen3p7-plus": "accounts/fireworks/models/glm-5p2",
-    "accounts/fireworks/models/minimax-m3": "accounts/fireworks/models/glm-5p2",
-    "accounts/fireworks/models/glm-4p6": "accounts/fireworks/models/glm-5p2",
-    // Deprecated from serverless 2026-08-27
-    "accounts/fireworks/models/gpt-oss-20b": "accounts/fireworks/models/gpt-oss-120b",
-    "accounts/fireworks/models/qwen3-embedding-0p6b": "nomic-ai/nomic-embed-text-v1.5",
+    "accounts/fireworks/models/deepseek-v4-pro": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "accounts/fireworks/models/deepseek-v4-pro-0813": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "accounts/fireworks/models/kimi-k2-instruct-0905": "accounts/fireworks/models/kimi-k3",
+    "accounts/fireworks/models/kimi-k2p6": "accounts/fireworks/models/kimi-k3",
+    "accounts/fireworks/models/glm-5p2": "accounts/fireworks/models/glm-5p3",
+    "accounts/fireworks/models/qwen3-235b-a22b": "accounts/fireworks/models/glm-5p3",
+    "accounts/fireworks/models/qwen3-32b": "accounts/fireworks/models/glm-5p3",
+    "accounts/fireworks/models/qwen3p7-plus": "accounts/fireworks/models/glm-5p3",
+    "accounts/fireworks/models/glm-4p6": "accounts/fireworks/models/glm-5p3",
+    "accounts/fireworks/models/gpt-oss-20b": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "accounts/fireworks/models/gpt-oss-120b": "accounts/fireworks/models/deepseek-v4p1-flash",
+    "accounts/fireworks/models/qwen3-embedding-0p6b": "fireworks/qwen3-embedding-8b",
   },
   huggingface: {
     // The "Meta-" prefix was only ever used for Llama 3 / 3.1.
@@ -294,14 +325,16 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "sentence-transformers/all-MiniLM-L6-v2": "Qwen/Qwen3-Embedding-0.6B",
   },
   deepinfra: {
-    "meta-llama/Meta-Llama-3.3-70B-Instruct": "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "deepseek-ai/DeepSeek-V3": "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "deepseek-ai/DeepSeek-V4-Flash": "deepseek-ai/DeepSeek-V4-Flash-0731",
+    "meta-llama/Meta-Llama-3.3-70B-Instruct": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "deepseek-ai/DeepSeek-V3": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "deepseek-ai/DeepSeek-V4-Flash": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "deepseek-ai/DeepSeek-V4-Flash-0731": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "zai-org/GLM-5.2": "zai-org/GLM-5.3",
     "mistralai/Mistral-Small-3.2-Instruct": "mistralai/Mistral-Small-3.2-24B-Instruct-2506",
     "BAAI/bge-base-en-v1.5": "Qwen/Qwen3-Embedding-0.6B",
   },
   openrouter: {
-    "openai/gpt-4o-mini": "openai/gpt-5.6-luna",
+    "openai/gpt-4o-mini": "openai/gpt-6-luna",
     "openai/gpt-5.1": "openai/gpt-5.6-sol",
     "openai/gpt-5-mini": "openai/gpt-5.6-terra",
     // OpenRouter's Claude slugs use dots, not hyphens.
@@ -309,29 +342,36 @@ export const MODEL_MIGRATIONS: Partial<Record<AIProvider, Record<string, string>
     "anthropic/claude-sonnet-5": "anthropic/claude-sonnet-5.5",
     "anthropic/claude-opus-5": "anthropic/claude-opus-5.5",
     "x-ai/grok-4.5": "x-ai/grok-4.7",
-    "google/gemini-3.5-flash-lite": "google/gemini-3.6-flash",
-    "google/gemini-2.5-pro": "google/gemini-3.6-flash",
-    "meta-llama/llama-3.3-405b-instruct": "openai/gpt-5.6-luna",
+    "google/gemini-3.5-flash-lite": "google/gemini-3.8-flash",
+    "google/gemini-3.6-flash": "google/gemini-3.8-flash",
+    "google/gemini-2.5-pro": "google/gemini-3.8-flash",
+    "deepseek/deepseek-v4-flash-0731": "deepseek/deepseek-v4.1-flash-1214",
+    "meta-llama/llama-3.3-405b-instruct": "openai/gpt-6-luna",
   },
   aiml: {
-    "gpt-4o-mini": "google/gemini-3-6-flash",
-    "gpt-5.1": "openai/gpt-5.6-sol",
-    "claude-3-5-sonnet-20241022": "anthropic/claude-sonnet-5",
-    "gemini-2.5-pro": "google/gemini-3-6-flash",
+    "gpt-4o-mini": "google/gemini-3-8-flash",
+    "gpt-5.1": "openai/gpt-6.1-sol",
+    // Note: AI/ML API docs show dot/hyphen variance on Claude 5.5 slugs — verify live via GET /v1/models.
+    "claude-3-5-sonnet-20241022": "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-opus-5": "anthropic/claude-opus-5.5",
+    "anthropic/claude-sonnet-5": "anthropic/claude-sonnet-5.5",
+    "gemini-2.5-pro": "google/gemini-3-8-flash",
     "gemini-2.5-flash": "google/gemini-3-5-flash-lite",
-    "llama-3.3-70b-instruct": "google/gemini-3-6-flash",
-    "deepseek-v3": "deepseek/deepseek-v4-flash",
+    "google/gemini-3-6-flash": "google/gemini-3-8-flash",
+    "llama-3.3-70b-instruct": "google/gemini-3-8-flash",
+    "deepseek-v3": "deepseek/deepseek-v4.1-flash",
+    "deepseek/deepseek-v4-flash": "deepseek/deepseek-v4.1-flash",
     "text-embedding-3-small": "openai/text-embedding-3-small",
   },
   alibaba: {
-    "qwen-turbo": "qwen3.8-max",
+    "qwen-turbo": "qwen4-max",
   },
   minimax: {
-    "abab6.5-chat": "MiniMax-M3",
-    "abab6.5s-chat": "MiniMax-M3",
+    "abab6.5-chat": "MiniMax-M4",
+    "abab6.5s-chat": "MiniMax-M4",
   },
   vertex: {
-    "text-embedding-gecko": "gemini-3.5-flash-lite",
+    "text-embedding-gecko": "gemini-helium",
   },
 }
 
@@ -376,14 +416,6 @@ function isOpenAIReasoningModel(model: string): boolean {
   return /(^|\/)(gpt-[56]|o\d)/i.test(model)
 }
 
-/**
- * Claude models from Opus 4.7 / Sonnet 5 onward reject sampling parameters
- * (temperature/top_p/top_k) with a 400. Only these older ids still accept them.
- */
-function claudeAcceptsTemperature(model: string): boolean {
-  return /claude-(3|opus-4-[0-6]|sonnet-4|haiku-4)/i.test(model)
-}
-
 /** Claude 5-series models take output_config.effort; older ones error on low effort for some tiers. */
 function claudeSupportsEffort(model: string): boolean {
   return /claude-(fable|mythos|opus|sonnet|haiku)-5/i.test(model)
@@ -391,7 +423,7 @@ function claudeSupportsEffort(model: string): boolean {
 
 /** Models that accept the server-side refusal fallback (`fallbacks: "default"`). */
 function claudeSupportsServerFallback(model: string): boolean {
-  return /^claude-(fable-5-1|opus-5-5|opus-5|sonnet-5-5)$/i.test(model)
+  return /^claude-(fable-5-[12]|opus-5-[56]|opus-5|sonnet-5-[56])$/i.test(model)
 }
 
 // ============================================================================
@@ -676,8 +708,9 @@ export class AIClient {
       return results
     }
 
-    for (let start = 0; start < pending.length; start += EMBEDDING_BATCH_SIZE) {
-      const indices = pending.slice(start, start + EMBEDDING_BATCH_SIZE)
+    const batchSize = this.spec.embeddingBatchSize ?? EMBEDDING_BATCH_SIZE
+    for (let start = 0; start < pending.length; start += batchSize) {
+      const indices = pending.slice(start, start + batchSize)
       // Remote APIs reject empty strings; a single space embeds as "nothing".
       const batch = indices.map((i) => (texts[i] || "").trim().slice(0, MAX_EMBEDDING_CHARS) || " ")
       const vectors = await this.embedBatch(batch)
@@ -920,12 +953,12 @@ export class AIClient {
       stream,
     }
     if (system) body.system = system
-    if (claudeAcceptsTemperature(model)) body.temperature = options.temperature ?? 0.1
+    // Note: anthropic-version "2026-10-21" removed temperature/top_p/top_k on ALL models (400 if sent).
     if (claudeSupportsEffort(model)) body.output_config = { effort: options.effort === "low" ? "low" : "medium" }
 
     const headers: Record<string, string> = {
       "x-api-key": this.config.apiKey,
-      "anthropic-version": "2023-06-01",
+      "anthropic-version": "2026-10-21",
       "Content-Type": "application/json",
       // Required for calls made straight from the browser (BYOK).
       "anthropic-dangerous-direct-browser-access": "true",
@@ -951,6 +984,9 @@ export class AIClient {
     if (result.stop_reason === "refusal" && !text.trim()) {
       throw new AIProviderError("anthropic: the model declined to answer this request", undefined, "anthropic")
     }
+    if (result.stop_reason === "schema_enforcement_failed") {
+      throw new AIProviderError("anthropic: structured output schema enforcement failed", undefined, "anthropic")
+    }
     if (!text.trim()) throw new AIProviderError(`anthropic returned no text (stop_reason: ${result.stop_reason})`, undefined, "anthropic")
     return text
   }
@@ -959,13 +995,20 @@ export class AIClient {
     const { url, headers, body } = this.anthropicRequest(messages, options, true)
     const response = await fetchWithRetry("anthropic", url, { method: "POST", headers, body: JSON.stringify(body) })
     for await (const data of readSSE(response)) {
-      let event: { type?: string; delta?: { type?: string; text?: string }; error?: { message?: string } }
+      let event: {
+        type?: string
+        delta?: { type?: string; text?: string; stop_reason?: string }
+        error?: { message?: string }
+      }
       try {
         event = JSON.parse(data)
       } catch {
         continue
       }
       if (event.type === "error") throw new Error(event.error?.message || "Anthropic stream error")
+      if (event.type === "message_delta" && event.delta?.stop_reason === "schema_enforcement_failed") {
+        throw new AIProviderError("anthropic: structured output schema enforcement failed", undefined, "anthropic")
+      }
       if (event.type === "content_block_delta" && event.delta?.type === "text_delta") emit(event.delta.text || "")
       if (event.type === "message_stop") return
     }
@@ -975,7 +1018,9 @@ export class AIClient {
 
   private geminiUrl(model: string): { url: string; headers: Record<string, string> } {
     if (this.config.provider === "vertex") {
-      // baseUrl: https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT/locations/REGION
+      // Full Mode baseUrl: https://REGION-aiplatform.googleapis.com/v1/projects/PROJECT/locations/REGION
+      // (Express Mode uses global https://aiplatform.googleapis.com/v1/publishers/google/models/{model}:generateContent
+      // with x-goog-api-key; vertex remains hidden from UI until server proxy / CORS is verified.)
       if (!this.config.baseUrl || !/projects\/[^/]+/.test(this.config.baseUrl)) {
         throw new Error(
           "Vertex AI needs a base URL like https://us-central1-aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/us-central1",
@@ -1005,9 +1050,8 @@ export class AIClient {
         maxOutputTokens: options.maxTokens ?? 8192,
       },
     }
-    // Google recommends leaving Gemini 3 at its default temperature; low values
-    // can make its thinking loop or degrade.
-    if (!/gemini-3/i.test(model)) {
+    // Google deprecated temperature/top_p/top_k on Gemini 3, Gemini 4, and Gemini Helium.
+    if (!/gemini-(?:[34]|helium)/i.test(model)) {
       (body.generationConfig as Record<string, unknown>).temperature = options.temperature ?? 0.1
     }
     if (system) body.systemInstruction = { parts: [{ text: system }] }

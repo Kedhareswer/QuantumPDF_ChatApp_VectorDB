@@ -1,14 +1,11 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
-  typescript: {
-    ignoreBuildErrors: true,
-  },
   images: {
     unoptimized: true,
   },
   // External packages that should not be bundled
-  serverExternalPackages: ['@llamaindex/liteparse', 'onnxruntime-node', '@huggingface/transformers', 'sharp'],
+  serverExternalPackages: ['@llamaindex/liteparse', 'sharp'],
   // Trace liteparse's native binary + libpdfium into the serverless function so
   // the addon is present at runtime (e.g. on Vercel). Without this liteparse
   // silently falls back to unpdf.
@@ -61,15 +58,15 @@ const nextConfig = {
 
     return config;
   },
-  // Configure CORS for development
+  // Security headers (API routes stay same-origin by default)
   async headers() {
     return [
       {
-        source: '/api/:path*',
+        source: '/:path*',
         headers: [
-          { key: 'Access-Control-Allow-Origin', value: '*' },
-          { key: 'Access-Control-Allow-Methods', value: 'GET,OPTIONS,PATCH,DELETE,POST,PUT' },
-          { key: 'Access-Control-Allow-Headers', value: 'X-Requested-With, Accept, Content-Type, Authorization' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+          { key: 'X-Frame-Options', value: 'DENY' },
         ],
       },
     ];
