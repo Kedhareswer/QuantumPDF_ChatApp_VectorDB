@@ -6,11 +6,13 @@ const pinecone = vi.hoisted(() => ({
   query: vi.fn(async () => ({ matches: [{ id: "d_0", score: 0.9, metadata: { content: "hello", documentId: "d", chunkIndex: 0 } }] })),
   describe: vi.fn(async () => ({ dimension: 3, host: "docs-abc.svc.pinecone.io" })),
   create: vi.fn(async () => {}),
+  deleteMany: vi.fn<(options: { filter?: unknown; ids?: string[] }) => Promise<void>>(async () => {}),
+  listPaginated: vi.fn<(options: { prefix: string; paginationToken?: string }) => Promise<unknown>>(async () => ({ vectors: [] })),
 }))
 vi.mock("@pinecone-database/pinecone", () => ({
   Pinecone: class {
     index() {
-      return { upsert: pinecone.upsert, query: pinecone.query, }
+      return { upsert: pinecone.upsert, query: pinecone.query, deleteMany: pinecone.deleteMany, listPaginated: pinecone.listPaginated }
     }
     indexes = { describe: pinecone.describe, create: pinecone.create }
   },
@@ -61,6 +63,21 @@ describe("Pinecone adapter", () => {
     const hits = await db.search("", [0.1, 0.1, 0.1], { mode: "semantic", limit: 5, documentIds: ["d"] })
     expect(pinecone.query).toHaveBeenCalledWith(expect.objectContaining({ topK: 5, filter: { documentId: { $in: ["d"] } } }))
     expect(hits[0]).toMatchObject({ id: "d_0", score: 0.9, content: "hello" })
+  })
+
+  it("deletes a document by its passage ids when the index refuses filters", async () => {
+    pinecone.deleteMany.mockRejectedValueOnce(Object.assign(new Error("Serverless indexes do not support deleting with metadata filtering"), { name: "PineconeBadRequestError" }))
+    pinecone.listPaginated
+      .mockResolvedValueOnce({ vectors: [{ id: "d_0" }, { id: "d_1" }], pagination: { next: "p2" } })
+      .mockResolvedValueOnce({ vectors: [{ id: "d_2" }] })
+    await createVectorDatabase({ provider: "pinecone", apiKey: "k" }).deleteDocument("d")
+    expect(pinecone.listPaginated).toHaveBeenLastCalledWith({ prefix: "d_", paginationToken: "p2" })
+    expect(pinecone.deleteMany).toHaveBeenLastCalledWith({ ids: ["d_0", "d_1", "d_2"] })
+  })
+
+  it("does not hide other delete failures", async () => {
+    pinecone.deleteMany.mockRejectedValueOnce(Object.assign(new Error("down"), { name: "PineconeUnavailableError" }))
+    await expect(createVectorDatabase({ provider: "pinecone", apiKey: "k" }).deleteDocument("d")).rejects.toThrow("down")
   })
 })
 

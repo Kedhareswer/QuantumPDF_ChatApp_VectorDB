@@ -245,13 +245,30 @@ class PineconeDatabase extends VectorDatabase {
     if (!this.index) return
 
     try {
-      await this.index.deleteMany({
-        filter: { documentId: { $eq: documentId } },
-      })
+      try {
+        await this.index.deleteMany({ filter: { documentId: { $eq: documentId } } })
+      } catch (error) {
+        // Serverless indexes, the kind created above, may refuse to delete by filter.
+        if (!(error instanceof Error && error.name === "PineconeBadRequestError")) throw error
+        await this.deleteByIdPrefix(this.index, `${documentId}_`)
+      }
     } catch (error) {
       console.error("Failed to delete document from Pinecone:", error)
       throw error
     }
+  }
+
+  /** Passage ids start with their document's id. */
+  private async deleteByIdPrefix(index: PineconeIndex, prefix: string): Promise<void> {
+    const ids: string[] = []
+    let paginationToken: string | undefined
+    do {
+      const page = await index.listPaginated({ prefix, paginationToken })
+      ids.push(...(page.vectors ?? []).flatMap(({ id }) => id ?? []))
+      paginationToken = page.pagination?.next
+    } while (paginationToken)
+    // One request takes at most 1000 ids.
+    for (let i = 0; i < ids.length; i += 1000) await index.deleteMany({ ids: ids.slice(i, i + 1000) })
   }
 
   async clear(): Promise<void> {
@@ -264,6 +281,8 @@ class PineconeDatabase extends VectorDatabase {
     try {
       await this.index.deleteAll()
     } catch (error) {
+      // An index that never held a record has nothing to clear.
+      if (error instanceof Error && error.name === "PineconeNotFoundError") return
       console.error("Failed to clear Pinecone index:", error)
       throw error
     }
