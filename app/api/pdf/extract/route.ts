@@ -98,10 +98,14 @@ export async function POST(request: NextRequest) {
     })
   } catch (error) {
     logger.error("PDF extract route error:", error)
+    const message = error instanceof Error ? error.message : "Unknown error"
+    if (/invalid pdf|not a pdf/i.test(message)) {
+      return NextResponse.json({ success: false, error: "This file is not a valid PDF. It may be damaged." }, { status: 422 })
+    }
     return NextResponse.json(
       {
         success: false,
-        error: `Server processing failed: ${error instanceof Error ? error.message : "Unknown error"}`,
+        error: `Server processing failed: ${message}`,
       },
       { status: 500 },
     )

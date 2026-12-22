@@ -252,7 +252,7 @@ export class PdfDocumentProcessor {
         },
       }
     } finally {
-      await pdf.destroy().catch(() => {})
+      await pdf.loadingTask.destroy().catch(() => {})
     }
   }
 
@@ -357,7 +357,7 @@ export class PdfDocumentProcessor {
       }
     } finally {
       try {
-        await pdf.destroy()
+        await pdf.loadingTask.destroy()
       } catch {
         /* ignore cleanup errors */
       }

@@ -84,4 +84,10 @@ describe("holdCitations", () => {
     expect(holdCitations("A [a.pdf, p.1] [a.pdf, p.2].")).toBe("A[·](#cite-0)[·](#cite-0).")
     expect(holdCitations("Use [a link](https://x.org) and [1, 2]")).toBe("Use [a link](https://x.org) and [1, 2]")
   })
+
+  it("closes bold text that is still being typed", () => {
+    expect(holdCitations("Stored in **your own ")).toBe("Stored in **your own**")
+    expect(holdCitations("Stored in **")).toBe("Stored in ")
+    expect(holdCitations("**Done** and more")).toBe("**Done** and more")
+  })
 })

@@ -68,7 +68,7 @@ export function DocumentLibrary({ documents, onRemove, queued }: DocumentLibrary
         <ul className="divide-y-2 divide-black border-2 border-black">
           {/* Newest first: a file that was just read stays where it was. */}
           {documents.toReversed().map((doc) => (
-            <li key={doc.id} className="flex items-center gap-3 py-2 pl-3 pr-1">
+            <li key={doc.id} className="flex items-center gap-2 py-2 pl-3 pr-1">
               <FileText aria-hidden="true" className="h-4 w-4 shrink-0" />
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium" title={doc.name}>{doc.name}</p>

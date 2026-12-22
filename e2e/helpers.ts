@@ -72,8 +72,8 @@ export async function seedSavedSettings(page: Page): Promise<void> {
   })
 }
 
-/** Minimal valid PDF with one text line per page. */
-export function buildPdf(pages: string[]): Buffer {
+/** Minimal valid PDF with one text line per page, and `padding` bytes nobody reads. */
+export function buildPdf(pages: string[], padding = 0): Buffer {
   const objs: string[] = []
   const pageIds = pages.map((_, i) => 4 + i * 2)
   objs.push("<< /Type /Catalog /Pages 2 0 R >>")
@@ -84,6 +84,7 @@ export function buildPdf(pages: string[]): Buffer {
     objs.push(`<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 3 0 R >> >> /Contents ${pageIds[i] + 1} 0 R >>`)
     objs.push(`<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`)
   })
+  if (padding > 0) objs.push(`<< /Length ${padding} >>\nstream\n${"x".repeat(padding)}\nendstream`)
   let pdf = "%PDF-1.4\n"
   const offsets: number[] = []
   objs.forEach((body, i) => {

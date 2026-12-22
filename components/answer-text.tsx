@@ -12,6 +12,34 @@ type MarkdownCodeProps = ComponentPropsWithoutRef<"code"> & ExtraProps
 
 const CHIP = "inline-flex items-center justify-center align-super ml-0.5 min-w-[1.15rem] h-[1.15rem] px-1 border bg-white font-mono text-[11px] leading-none font-bold"
 
+// The punctuation after a chip travels with it as "[1 .](#cite-1)", so it never starts a line alone.
+const joinPunctuation = (content: string) => content.replace(/\[([^\]\s]+)\]\((#cite-\d+)\)([.,;:!?)]+)/g, "[$1 $3]($2)")
+
+function Chip({ href, text, onCite }: { href: string; text: string; onCite: (index: number) => void }) {
+  const [label, after] = text.split(" ")
+  const index = Number(href.slice(CITE_HREF_PREFIX.length))
+  return (
+    <span className="whitespace-nowrap">
+      {index === 0 ? (
+        <span aria-hidden="true" className={`${CHIP} border-gray-400 text-gray-500`}>{label}</span>
+      ) : (
+        // Opens the passage it cites.
+        <button
+          type="button"
+          onClick={() => onCite(index - 1)}
+          // before: pseudo-element widens the tap area without making the chip look bigger
+          className={`${CHIP} relative border-black text-black transition-colors hover:bg-black hover:text-white before:absolute before:-inset-2 before:content-['']`}
+          aria-label={`Show source ${label}`}
+          title={`Show source ${label}`}
+        >
+          {label}
+        </button>
+      )}
+      {after}
+    </span>
+  )
+}
+
 /** An answer as Markdown, with citation chips that open the passage they cite. */
 export const AnswerText = memo(
   function AnswerText({ content, onCite }: { content: string; onCite: (index: number) => void }) {
@@ -90,20 +118,8 @@ export const AnswerText = memo(
               ),
               strong: ({ children }) => <strong className="font-bold">{children}</strong>,
               em: ({ children }) => <em className="italic">{children}</em>,
-              a: ({ href, children }) => href === `${CITE_HREF_PREFIX}0` ? (
-                <span aria-hidden="true" className={`${CHIP} border-gray-400 text-gray-500`}>{children}</span>
-              ) : href?.startsWith(CITE_HREF_PREFIX) ? (
-                // Citation chip from linkCitations — opens the matching retrieved chunk.
-                <button
-                  type="button"
-                  onClick={() => onCite(Number(href.slice(CITE_HREF_PREFIX.length)) - 1)}
-                  // before: pseudo-element widens the tap area without making the chip look bigger
-                  className={`${CHIP} relative border-black text-black transition-colors hover:bg-black hover:text-white before:absolute before:-inset-2 before:content-['']`}
-                  aria-label={`Show source ${children}`}
-                  title={`Show source ${children}`}
-                >
-                  {children}
-                </button>
+              a: ({ href, children }) => href?.startsWith(CITE_HREF_PREFIX) ? (
+                <Chip href={href} text={String(children)} onCite={onCite} />
               ) : (
                 <a
                   href={href}
@@ -123,7 +139,7 @@ export const AnswerText = memo(
               ) : <>{alt}</>,
             } as Components}
         >
-          {content}
+          {joinPunctuation(content)}
         </ReactMarkdown>
       </div>
     )

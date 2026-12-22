@@ -65,3 +65,27 @@ test("upload a PDF, ask a question, get a page-cited, fact-checked answer that s
   await page.locator('[data-tour="tab-documents"]').first().click()
   await expect(page.getByText("e2e-handbook.pdf").first()).toBeVisible()
 })
+
+test("a PDF too big for the server is read in the browser, with its page numbers", async ({ page }) => {
+  const seen = await stubGroq(page, reply)
+  const sent: string[] = []
+  page.on("request", (request) => { if (request.url().includes("/api/pdf/extract")) sent.push(request.url()) })
+  await page.goto("/")
+  await page.getByLabel("API key", { exact: true }).fill("gsk_e2e_test_key")
+  await expect.poll(() => seen.length, { timeout: 30_000 }).toBeGreaterThan(0)
+
+  await page.locator('[data-tour="tab-documents"]').first().click()
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "e2e-handbook.pdf",
+    mimeType: "application/pdf",
+    buffer: buildPdf([PAGE_1, PAGE_2], 5 * 1024 * 1024),
+  })
+  await expect(page.getByText(/ added$/).first()).toBeVisible({ timeout: 60_000 })
+  expect(sent).toEqual([])
+
+  await page.locator("#chat-input").fill("How long does the product warranty last?")
+  await page.getByRole("button", { name: "Send message" }).click()
+  await expect(page.getByText(/^Fact check: 1 of 1 claims supported/).first()).toBeVisible({ timeout: 60_000 })
+  const asked = seen.map((request) => textOf(request.messages.at(-1)?.content)).find((p) => p.includes("<sources>")) ?? ""
+  expect(asked).toMatch(/Pages 1–2\][\s\S]*warranty lasts 24 months/)
+})

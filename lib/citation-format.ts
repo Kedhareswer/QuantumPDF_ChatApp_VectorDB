@@ -77,13 +77,16 @@ export function findCitedChunk(label: string, chunks: CitableChunk[]): number {
 /**
  * While an answer is being written its passages are not known yet. Each marker becomes an
  * unnumbered chip of the final size, so the text does not re-wrap when the numbers arrive.
- * A marker that is still being typed stays hidden.
+ * A marker that is still being typed stays hidden, and bold text is bold from its first word.
  */
 export function holdCitations(content: string): string {
-  return content
+  const held = content
     .replace(CITATION_MARKER, `[·](${CITE_HREF_PREFIX}0)`)
     .replace(/\s*\[[^\]\n]{0,200}$/, "")
     .replace(/[ \t]+([.,;:!?])/g, "$1")
+  const last = held.slice(held.lastIndexOf("\n") + 1)
+  if ((last.match(/\*\*/g)?.length ?? 0) % 2 === 0) return held
+  return held.endsWith("**") ? held.slice(0, -2) : `${held.trimEnd()}**`
 }
 
 /**
