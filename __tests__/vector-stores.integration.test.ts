@@ -20,9 +20,9 @@ describe.each(stores)("%s", (_name, configured, config) => {
     await db.initialize()
     expect(await db.testConnection()).toBe(true)
     await db.addDocuments([
-      doc("a", 0, "The warranty lasts two years", [1, 0, 0]),
-      doc("a", 1, "Shipping takes five days", [0, 1, 0]),
-      doc("b", 0, "Revenue rose in the south", [0.9, 0.1, 0]),
+      doc("doc-x1", 0, "The warranty lasts two years", [1, 0, 0]),
+      doc("doc-x1", 1, "Shipping takes five days", [0, 1, 0]),
+      doc("doc-y2", 0, "Revenue rose in the south", [0.9, 0.1, 0]),
     ])
     const search = async (documentIds?: string[]) =>
       (await db.search("", [1, 0, 0], { mode: "semantic", limit: 3, documentIds })).map((hit) => ({
@@ -30,19 +30,19 @@ describe.each(stores)("%s", (_name, configured, config) => {
       }))
     await expect.poll(async () => (await search()).length, { timeout: 20_000 }).toBe(3)
     const hits = await search()
-    expect(hits[0]).toMatchObject({ content: "The warranty lasts two years", metadata: { documentId: "a" } })
+    expect(hits[0]).toMatchObject({ content: "The warranty lasts two years", metadata: { documentId: "doc-x1" } })
     expect(Number(hits[0].metadata.chunkIndex)).toBe(0)
     expect(hits[0].score).toBeCloseTo(1, 1)
-    expect((await search(["b"])).map((h) => h.metadata.documentId)).toEqual(["b"])
-    expect(await search(["a", "b"])).toHaveLength(3)
+    expect((await search(["doc-y2"])).map((h) => h.metadata.documentId)).toEqual(["doc-y2"])
+    expect(await search(["doc-x1", "doc-y2"])).toHaveLength(3)
     expect((await db.search("warranty", [1, 0, 0], { mode: "hybrid", limit: 3 }))[0].content).toContain("warranty")
 
-    await db.addDocuments([doc("a", 0, "The warranty lasts three years", [1, 0, 0])])
+    await db.addDocuments([doc("doc-x1", 0, "The warranty lasts three years", [1, 0, 0])])
     await expect.poll(async () => (await search())[0].content, { timeout: 20_000 }).toContain("three")
     expect(await search()).toHaveLength(3)
 
-    await db.deleteDocument("a")
-    await expect.poll(async () => (await search()).map((h) => h.metadata.documentId), { timeout: 20_000 }).toEqual(["b"])
+    await db.deleteDocument("doc-x1")
+    await expect.poll(async () => (await search()).map((h) => h.metadata.documentId), { timeout: 20_000 }).toEqual(["doc-y2"])
     await db.clear()
     await expect.poll(async () => (await search()).length, { timeout: 20_000 }).toBe(0)
   })

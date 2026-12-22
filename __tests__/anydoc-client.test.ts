@@ -91,8 +91,11 @@ describe("anydoc-client extractDocument", () => {
   })
 
   it("instantiates the wasm module once, however many documents are converted", async () => {
-    await extractDocument(bytesOf("PKzipped-docx"), { fileName: "a.docx" })
-    await extractDocument(bytesOf("PKzipped-docx"), { fileName: "b.docx" })
+    vi.resetModules()
+    init.mockClear()
+    const { extractDocument: fresh } = await import("@/lib/anydoc-client")
+    await fresh(bytesOf("PKzipped-docx"), { fileName: "a.docx" })
+    await fresh(bytesOf("PKzipped-docx"), { fileName: "b.docx" })
 
     expect(init).toHaveBeenCalledTimes(1)
   })

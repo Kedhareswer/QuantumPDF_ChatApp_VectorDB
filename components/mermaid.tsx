@@ -1,13 +1,26 @@
 "use client"
 
 import { useEffect, useId, useRef } from "react"
-import mermaid from "mermaid"
 
 interface MermaidProps {
   chart: string
 }
 
-let mermaidInitialized = false
+/** Loaded with the first diagram: the library is far larger than the rest of the chat. */
+let library: Promise<typeof import("mermaid").default> | null = null
+function loadMermaid() {
+  library ??= import("mermaid").then(
+    ({ default: mermaid }) => {
+      mermaid.initialize({ startOnLoad: false, theme: "neutral", securityLevel: "strict", suppressErrorRendering: true })
+      return mermaid
+    },
+    (error) => {
+      library = null
+      throw error
+    },
+  )
+  return library
+}
 
 export default function Mermaid({ chart }: MermaidProps) {
   const ref = useRef<HTMLDivElement>(null)
@@ -17,21 +30,13 @@ export default function Mermaid({ chart }: MermaidProps) {
   useEffect(() => {
     let cancelled = false
     if (!ref.current) return
-    if (!mermaidInitialized) {
-      mermaid.initialize({
-        startOnLoad: false,
-        theme: "neutral",
-        securityLevel: "strict",
-        suppressErrorRendering: true,
-      })
-      mermaidInitialized = true
-    }
 
     renderCountRef.current += 1
     const renderId = `mermaid-${rawId}-${renderCountRef.current}`
 
     ;(async () => {
       try {
+        const mermaid = await loadMermaid()
         const { svg, bindFunctions } = await mermaid.render(renderId, chart)
         if (cancelled || !ref.current) return
         ref.current.innerHTML = svg

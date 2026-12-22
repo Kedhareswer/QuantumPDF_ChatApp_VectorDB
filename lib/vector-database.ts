@@ -75,12 +75,7 @@ class PineconeDatabase extends VectorDatabase {
         throw new Error("Pinecone API key is required")
       }
 
-      // Dynamic import to avoid build issues
-      const { Pinecone } = await import("@pinecone-database/pinecone")
-
-      this.pinecone = new Pinecone({
-        apiKey: this.config.apiKey,
-      })
+      this.pinecone = await this.connect(this.config.apiKey)
 
       try {
         await this.openIndex()
@@ -98,6 +93,13 @@ class PineconeDatabase extends VectorDatabase {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error'
       throw new Error(`Pinecone initialization failed: ${errorMessage}`)
     }
+  }
+
+  private async connect(apiKey: string): Promise<PineconeClient> {
+    const { Pinecone } = await import("@pinecone-database/pinecone")
+    // The client reads this variable only when it is given no key. Self-hosters set it to use Pinecone Local.
+    const controllerHostUrl = process.env.PINECONE_CONTROLLER_HOST
+    return new Pinecone({ apiKey, ...(controllerHostUrl && { controllerHostUrl }) })
   }
 
   private async openIndex(): Promise<void> {
@@ -266,8 +268,7 @@ class PineconeDatabase extends VectorDatabase {
         return false
       }
 
-      const { Pinecone } = await import("@pinecone-database/pinecone")
-      const testClient = new Pinecone({ apiKey: this.config.apiKey })
+      const testClient = await this.connect(this.config.apiKey)
       await testClient.indexes.list()
       return true
     } catch (error) {

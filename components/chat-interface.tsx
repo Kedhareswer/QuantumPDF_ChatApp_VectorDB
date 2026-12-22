@@ -68,7 +68,7 @@ interface RetrievedChunk {
   chunkType?: string
 }
 
-type MarkdownCodeProps = React.ComponentPropsWithoutRef<'code'> & ExtraProps & { inline?: boolean }
+type MarkdownCodeProps = React.ComponentPropsWithoutRef<'code'> & ExtraProps
 
 interface ChatInterfaceProps {
   messages: Message[]
@@ -267,7 +267,9 @@ const MessageContent = memo(function MessageContent({ content, onCite }: { conte
                     </blockquote>
                   ),
                   code: (props: MarkdownCodeProps) => {
-                    const { inline, children, ...rest } = props;
+                    const { children, ...rest } = props;
+                    // A fenced block always ends in a line break; inline code never has one.
+                    const inline = !props.className && !String(children).includes("\n")
                     const className = props.className || ''
                     const langMatch = /language-(\w+)/.exec(className)
                     const language = langMatch ? langMatch[1] : undefined
