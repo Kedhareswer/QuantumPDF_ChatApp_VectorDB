@@ -201,6 +201,11 @@ export function PipelineSettings() {
             </>
           ),
         },
+        {
+          title: "Show pictures to the model",
+          detail: "Sends up to 3 matching pictures with the question. Needs a model that can see images.",
+          toggle: "visionEnabled",
+        },
       ],
     },
     {

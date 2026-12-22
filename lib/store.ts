@@ -1,5 +1,6 @@
 import type { EmbeddingConfig } from "./ai-client"
 import { sanitizePipelineSettings, DEFAULT_PIPELINE_SETTINGS, type RAGPipelineSettings } from "./pipeline-settings"
+import type { ImageRef } from "./image-library"
 import type { DocumentMetadata, PipelinePhase } from "./rag-engine"
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
@@ -58,6 +59,8 @@ export interface Message {
     verifiedClaims?: { total: number; supported: number; unsupportedClaims: string[] }
     /** Output-guardrail findings (redactions, missing citations, hedging). */
     warnings?: string[]
+    /** Pictures from the passages the answer used. */
+    images?: ImageRef[]
     queryAnalysis?: {
       originalQuery: string
       rewrittenQuery: string
@@ -163,6 +166,8 @@ interface AppState {
 
   /** Which steps the question-answering pipeline runs. */
   pipeline: RAGPipelineSettings
+  /** Key for picture matching with a cloud provider; never saved. */
+  visualApiKey: string
   /** Keep documents and chat history in this browser (IndexedDB) across reloads. */
   rememberSession: boolean
 
@@ -171,6 +176,8 @@ interface AppState {
   updateMessage: (id: string, partial: Partial<Message>) => void
   clearMessages: () => void
   addDocument: (document: Document) => void
+  replaceDocument: (document: Document) => void
+  setVisualApiKey: (key: string) => void
   removeDocument: (id: string) => void
   clearDocuments: () => void
   /** Replace documents and messages with a persisted session (see lib/session-persistence.ts). */
@@ -214,6 +221,7 @@ export const useAppStore = create<AppState>()(
       sidebarCollapsed: false,
       errors: [],
       pipeline: { ...DEFAULT_PIPELINE_SETTINGS },
+      visualApiKey: "",
       rememberSession: true,
 
       // Actions
@@ -233,6 +241,12 @@ export const useAppStore = create<AppState>()(
         set((state) => ({
           documents: [...state.documents, document],
         })),
+
+      replaceDocument: (document) =>
+        set((state) => ({
+          documents: state.documents.map((doc) => (doc.id === document.id ? document : doc)),
+        })),
+      setVisualApiKey: (visualApiKey) => set({ visualApiKey }),
 
       removeDocument: (id) =>
         set((state) => ({

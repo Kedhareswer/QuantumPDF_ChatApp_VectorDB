@@ -4,15 +4,14 @@
  * Client-side orchestrator for every non-PDF document.
  *
  * Text comes from anydoc's wasm build, running in this tab — Word,
- * PowerPoint, Excel, OpenDocument, RTF, EPUB and CSV/TSV. For Word files we
- * additionally run the existing client-side image extractor so the multimodal
- * panel keeps working. PDFs go through PdfDocumentProcessor.
+ * PowerPoint, Excel, OpenDocument, RTF, EPUB and CSV/TSV. Pictures come from
+ * the zip container most of these formats are. PDFs go through PdfDocumentProcessor.
  */
 import type { MultimodalMetadata } from "@/types/multimodal-types"
 import { findMarkdownHeadings, sectionAtOffset, type ChunkSizeOptions, type TextChunk } from "./advanced-chunking"
 import { extractDocument } from "./anydoc-client"
 import { extensionOf } from "./supported-formats"
-import { DOCXImageExtractor } from "./image-extractor"
+import { extractZipImages } from "./image-extractor"
 import { logger } from "./logger"
 
 // One progress shape across both pipelines — unified-pdf-processor.tsx feeds
@@ -46,8 +45,9 @@ export interface DocumentProcessingResult {
   }
 }
 
-/** Word containers the DOCX image extractor can read (it unzips word/media). */
-const ZIP_WORD_EXTENSIONS = ["docx", "docm"]
+/** Formats that are zip files with their pictures inside. */
+const ZIP_EXTENSIONS = ["docx", "docm", "pptx", "xlsx", "xlsm", "epub", "odt", "odp", "ods"]
+const IMAGE_TIME_LIMIT_MS = 20_000
 
 export class DocumentProcessor {
   private aborted = false
@@ -87,7 +87,7 @@ export class DocumentProcessor {
     onProgress?.({ stage: "Extracting embedded images...", progress: 75, method: "Image Extraction" })
 
     let multimodal: MultimodalMetadata | undefined
-    if (!this.aborted && ZIP_WORD_EXTENSIONS.includes(ext)) {
+    if (!this.aborted && ZIP_EXTENSIONS.includes(ext)) {
       try {
         multimodal = await this.extractImages(buffer, `${file.name}-${startTime}`)
       } catch (error) {
@@ -122,21 +122,16 @@ export class DocumentProcessor {
   }
 
   private async extractImages(buffer: ArrayBuffer, documentId: string): Promise<MultimodalMetadata | undefined> {
-    const result = await new DOCXImageExtractor().extractFromDocument(buffer, documentId, {
-      maxImages: 30,
-      minWidth: 32,
-      minHeight: 32,
-    })
-
-    if (result.totalFound === 0) return undefined
+    const images = await extractZipImages(buffer, documentId, Date.now() + IMAGE_TIME_LIMIT_MS)
+    if (images.length === 0) return undefined
 
     return {
-      images: result.images,
+      images,
       tables: [],
       equations: [],
       charts: [],
       summary: {
-        imageCount: result.images.length,
+        imageCount: images.length,
         tableCount: 0,
         equationCount: 0,
         chartCount: 0,

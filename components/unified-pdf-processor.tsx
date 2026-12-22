@@ -6,8 +6,9 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Progress } from "@/components/ui/progress"
 import { Switch } from "@/components/ui/switch"
-import { extensionOf, SUPPORTED_EXTENSIONS } from "@/lib/supported-formats"
+import { extensionOf, IMAGE_EXTENSIONS, SUPPORTED_EXTENSIONS } from "@/lib/supported-formats"
 import { DocumentProcessor, type DocumentProcessingResult } from "@/lib/document-processor"
+import { processImageFile } from "@/lib/image-document"
 import { PdfDocumentProcessor, type PDFProcessingResult, type ProcessingProgress } from "@/lib/pdf-document-processor"
 import { useAppStore, type Document } from "@/lib/store"
 import type { ExtractedImage, MultimodalMetadata } from "@/types/multimodal-types"
@@ -17,7 +18,7 @@ import type React from "react"
 import { useCallback, useRef, useState } from "react"
 
 interface UnifiedPDFProcessorProps {
-  onDocumentProcessed: (document: Document) => void | Promise<void>
+  onDocumentProcessed: (document: Document, images: ExtractedImage[]) => void | Promise<void>
 }
 
 /** Metadata fields from either processor; each is optional because only one variant has it. */
@@ -52,7 +53,9 @@ const isPdfFile = (file: File) =>
   file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")
 
 /** Derived from the one supported-format list so the picker can't drift from validation. */
-const ACCEPT_ATTR = [".pdf", ...SUPPORTED_EXTENSIONS.map((e) => `.${e}`)].join(",")
+const isImageFile = (file: File) => IMAGE_EXTENSIONS.includes(extensionOf(file.name))
+
+const ACCEPT_ATTR = [".pdf", ...[...SUPPORTED_EXTENSIONS, ...IMAGE_EXTENSIONS].map((e) => `.${e}`)].join(",")
 
 export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessorProps) {
   const { isProcessing, setIsProcessing, addError, pipeline } = useAppStore()
@@ -88,7 +91,7 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
 
   const validateAndSetFile = (selectedFile: File) => {
     const isPDF = isPdfFile(selectedFile)
-    const isDocument = SUPPORTED_EXTENSIONS.includes(extensionOf(selectedFile.name))
+    const isDocument = SUPPORTED_EXTENSIONS.includes(extensionOf(selectedFile.name)) || isImageFile(selectedFile)
 
     if (!isPDF && !isDocument) {
       setError("Please select a supported document file")
@@ -97,7 +100,7 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
         type: "error",
         title: "Invalid File Type",
         message:
-          "Supported: PDF, Word (DOC/DOCX/ODT/RTF), PowerPoint (PPT/PPTX/ODP), Excel (XLS/XLSX/ODS), EPUB, CSV/TSV",
+          "Supported: PDF, Word (DOC/DOCX/ODT/RTF), PowerPoint (PPT/PPTX/ODP), Excel (XLS/XLSX/ODS), EPUB, CSV/TSV, pictures (PNG/JPG/WEBP)",
       })
       return
     }
@@ -174,6 +177,8 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
             ocrLanguage: pipeline.ocrLanguage,
             chunkSize,
           })
+        : isImageFile(file)
+        ? await processImageFile(file, handleProgress, { ocrLanguage: pipeline.ocrLanguage, chunkSize })
         // Everything else: anydoc wasm, in this tab
         : await documentProcessor.current.processFile(file, handleProgress, chunkSize)
 
@@ -203,6 +208,8 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
         uploadedAt: new Date(),
         metadata: {
           ...meta,
+          // The pictures themselves go to the image library, not into every saved copy of the document.
+          ...(meta.multimodal && { multimodal: { ...meta.multimodal, images: [] } }),
           fileSize: file.size,
           ...("advancedChunks" in result && result.advancedChunks
             ? { advancedChunks: result.advancedChunks }
@@ -212,7 +219,7 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
 
       // Count inline images and page previews separately
       const pagePreviewCount = meta.multimodal?.images?.filter((img) => img.type === 'page-preview').length ?? 0
-      const inlineImageCount = meta.multimodal?.images?.filter((img) => img.type === 'inline-image').length ?? 0
+      const inlineImageCount = meta.multimodal?.images?.filter((img) => img.type !== 'page-preview').length ?? 0
       const tableCount = meta.multimodal?.summary.tableCount ?? 0
       const equationCount = meta.multimodal?.summary.equationCount ?? 0
 
@@ -239,7 +246,7 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
         previewImages: meta.multimodal?.images?.slice(0, 3) ?? [],
       })
 
-      await Promise.resolve(onDocumentProcessed(document))
+      await Promise.resolve(onDocumentProcessed(document, meta.multimodal?.images.filter((img) => img.type !== "page-preview") ?? []))
 
       const successMessage =
         meta.warnings.length > 0
@@ -368,7 +375,7 @@ export function UnifiedPDFProcessor({ onDocumentProcessed }: UnifiedPDFProcessor
                 <Upload className="w-6 h-6 sm:w-7 sm:h-7 md:w-8 md:h-8 text-gray-400" />
                 <div className="text-center px-2">
                   <p className="text-xs sm:text-sm font-medium">Click or drag & drop to upload</p>
-                  <p className="text-[10px] sm:text-xs text-gray-500 mt-1">PDF (100MB), Word/Slides/Sheets/EPUB (50MB) • Enhanced processing</p>
+                  <p className="text-[10px] sm:text-xs text-gray-500 mt-1">PDF (100MB), Word, slides, sheets, EPUB and pictures (50MB)</p>
                 </div>
               </div>
             )}

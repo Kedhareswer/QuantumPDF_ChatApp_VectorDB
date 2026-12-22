@@ -46,6 +46,7 @@ export interface CachedResponse {
   hallucinationDetected?: boolean
   verifiedClaims?: { total: number; supported: number; unsupportedClaims: string[] }
   warnings?: string[]
+  images?: Array<{ id: string; documentId: string; documentName: string; page?: number; label: string }>
 }
 
 export interface QueryAnalysis {

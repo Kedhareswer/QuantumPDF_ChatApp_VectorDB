@@ -150,7 +150,7 @@ export class EquationExtractor {
 
         const page = await pdf.getPage(pageNum)
         const textContent = await page.getTextContent()
-        const pageText = textContent.items.map((item) => item.str).join(' ')
+        const pageText = textContent.items.map((item) => ("str" in item ? item.str : "")).join(' ')
 
         const pageEquations = await this.extractFromText(
           pageText,

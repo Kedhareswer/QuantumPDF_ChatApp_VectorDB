@@ -5,7 +5,12 @@
  * partial settings object is always safe. Everything read from storage goes
  * through `sanitizePipelineSettings`.
  */
-export type ImageIndexMode = "caption-text" | "multimodal-vector" | "both"
+import type { VisualProvider } from "./visual-embed"
+
+/** How pictures are matched to a question by their looks, if at all. */
+export type ImageMatching = "off" | VisualProvider
+
+export const IMAGE_MATCHING: readonly ImageMatching[] = ["off", "local", "googleai", "voyage", "cohere"]
 
 export interface RAGPipelineSettings {
   /** One AI call per question; overrides the AI-powered steps below. */
@@ -41,7 +46,7 @@ export interface RAGPipelineSettings {
   ocrLanguage: string
   /** Send matching images to the model along with the text. */
   visionEnabled: boolean
-  imageIndexMode: ImageIndexMode
+  imageMatching: ImageMatching
 }
 
 export const DEFAULT_PIPELINE_SETTINGS: Readonly<RAGPipelineSettings> = Object.freeze({
@@ -65,7 +70,7 @@ export const DEFAULT_PIPELINE_SETTINGS: Readonly<RAGPipelineSettings> = Object.f
   chunkOverlap: 100,
   ocrLanguage: "eng",
   visionEnabled: false,
-  imageIndexMode: "caption-text",
+  imageMatching: "off",
 })
 
 export const PIPELINE_LIMITS = {
@@ -115,8 +120,7 @@ export function sanitizePipelineSettings(raw: unknown): RAGPipelineSettings {
     chunkOverlap: Math.min(clamp(input.chunkOverlap, PIPELINE_LIMITS.chunkOverlap, d.chunkOverlap), Math.floor(chunkSize / 2)),
     ocrLanguage: /^[a-zA-Z_]{3,12}(\+[a-zA-Z_]{3,12}){0,4}$/.test(ocrLanguage) ? ocrLanguage : d.ocrLanguage,
     visionEnabled: bool("visionEnabled"),
-    imageIndexMode:
-      input.imageIndexMode === "multimodal-vector" || input.imageIndexMode === "both" ? input.imageIndexMode : d.imageIndexMode,
+    imageMatching: IMAGE_MATCHING.find((mode) => mode === input.imageMatching) ?? d.imageMatching,
   }
 }
 

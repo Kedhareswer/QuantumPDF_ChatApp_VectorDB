@@ -1,9 +1,11 @@
 'use client';
 
-import type { PDFDocumentProxy, PDFTextContent } from "pdfjs-dist";
+import type { PDFDocumentProxy, PDFPageProxy } from "pdfjs-dist";
+
+type TextItem = Extract<Awaited<ReturnType<PDFPageProxy["getTextContent"]>>["items"][number], { str: string }>;
+type PDFTextContent = { items: TextItem[] };
 import type { ExtractedTable } from "@/types/multimodal-types";
 
-type TextItem = PDFTextContent["items"][number]
 
 export interface TableExtractionOptions {
   maxTables?: number
@@ -74,7 +76,9 @@ export class PDFTableExtractor {
         })
 
         const page = await pdf.getPage(pageNum)
-        const textContent = await page.getTextContent()
+        const { items } = await page.getTextContent()
+        // Marked-content entries carry no text or position.
+        const textContent = { items: items.filter((item): item is TextItem => "str" in item) }
         
         const tables = await this.detectTablesInText(
           textContent,

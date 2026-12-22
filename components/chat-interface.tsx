@@ -16,6 +16,7 @@ import { ChunkVisualization } from "@/components/chunk-visualization"
 import { DocumentFilter } from "@/components/document-filter"
 import { QueryHistory } from "@/components/query-history"
 import { QuickActions } from "@/components/quick-actions"
+import { AnswerImages } from "@/components/document-images"
 import { AnswerProgress } from "@/components/answer-progress"
 import { ThinkingBubble } from "@/components/thinking-bubble"
 import { Badge } from "@/components/ui/badge"
@@ -1087,6 +1088,7 @@ ${diagnostics.documents.length === 0
                     {/* Answer footer: sources + query breakdown */}
                     {message.role === "assistant" && (message.metadata?.retrievedChunks?.length || message.metadata?.queryAnalysis) ? (
                     <div className="border-t border-gray-200 pt-4 space-y-2">
+                    {message.metadata?.images && <AnswerImages images={message.metadata.images} />}
                     {message.metadata?.retrievedChunks && message.metadata.retrievedChunks.length > 0 && (
                       <ChunkVisualization
                         chunks={getNumberedChunks(message)}

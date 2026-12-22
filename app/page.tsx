@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 
 import { ChatInterface } from "@/components/chat-interface"
+import { DocumentImages } from "@/components/document-images"
 import { DocumentLibrary } from "@/components/document-library"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { ErrorHandler } from "@/components/error-handler"
@@ -24,12 +25,15 @@ import { UnifiedConfiguration, type TestConnectionResult } from "@/components/un
 import { UnifiedPDFProcessor } from "@/components/unified-pdf-processor"
 import { AIClient, isAbortError, type AIConfig } from "@/lib/ai-client"
 import { prefetchAnydoc } from "@/lib/anydoc-client"
+import { useImageTools } from "@/hooks/use-image-tools"
+import { describedImagePassage, getImageLibrary, imageLabel } from "@/lib/image-library"
 import { RAGEngine, type PipelinePhase } from "@/lib/rag-engine"
 import { SessionPersistence, createIndexedDBStore } from "@/lib/session-persistence"
 import { parseSharedSession, readSharedParam } from "@/lib/session-share"
 import { useAppStore, type Document } from "@/lib/store"
 import type { VectorDBConfig, VectorDocument } from "@/lib/vector-database-types"
 import { VectorDatabaseClient } from "@/lib/vector-database-client"
+import type { ExtractedImage } from "@/types/multimodal-types"
 
 const SIDEBAR_TAB_CLASS =
   "rounded-none h-10 gap-1.5 text-xs font-semibold uppercase tracking-wide text-gray-600 hover:text-black data-[state=active]:bg-black data-[state=active]:text-white data-[state=active]:shadow-none"
@@ -66,6 +70,25 @@ function toVectorDocuments(document: Document): VectorDocument[] {
   }))
 }
 
+/**
+ * Pictures with alt text get a passage of their own, so they can be found without
+ * any AI. Returns the passage number for each picture.
+ */
+function addAltTextPassages(document: Document, images: ExtractedImage[]): Array<number | undefined> {
+  const isPicture = document.chunks.length > 0 && document.chunks[0].startsWith("[Image: ") && images.length === 1
+  if (isPicture) return [0]
+  return images.map((image, index) => {
+    if (!image.altText) return undefined
+    const label = imageLabel(image, index)
+    const at = document.chunks.length
+    document.chunks.push(describedImagePassage({ label }))
+    if (document.chunkPages) document.chunkPages[at] = image.pageNumber ?? null
+    if (document.chunkPageEnds) document.chunkPageEnds[at] = null
+    if (document.chunkSections) document.chunkSections[at] = image.caption ?? null
+    return at
+  })
+}
+
 export default function QuantumPDFChatbot() {
   const {
     // State
@@ -84,6 +107,7 @@ export default function QuantumPDFChatbot() {
     addMessage,
     clearMessages,
     addDocument,
+    replaceDocument,
     removeDocument,
     clearDocuments,
     setIsProcessing,
@@ -132,6 +156,12 @@ export default function QuantumPDFChatbot() {
   const handleStop = useCallback(() => abortRef.current?.abort(), [])
 
   const isChatReady = modelStatus === "ready" && documents.length > 0
+
+  const imageTools = useImageTools(ragEngine, async (document, from) => {
+    replaceDocument(document)
+    if (useAppStore.getState().rememberSession) await persistence.saveDocument(document)
+    await vectorDBRef.current.addDocuments(toVectorDocuments(document).slice(from))
+  })
 
   const syncReembeddedDocuments = useCallback(async () => {
     const updatedDocs = ragEngine.getDocuments()
@@ -224,6 +254,7 @@ export default function QuantumPDFChatbot() {
           console.error(`Failed to restore document ${doc.name}:`, error)
         }
       }
+      await getImageLibrary().restore(savedDocuments.map((doc) => doc.id))
       if (cancelled) return
       if (savedDocuments.length > 0 || savedMessages.length > 0) {
         restoreSession({ documents: savedDocuments, messages: savedMessages })
@@ -249,12 +280,14 @@ export default function QuantumPDFChatbot() {
   // Turning "remember" off wipes what was saved; turning it on saves what is loaded now.
   useEffect(() => {
     if (!sessionRestored) return
+    // A shared transcript opens without the saved session: leave its pictures alone.
+    if (!isSharedPreview) void getImageLibrary().setPersistence(rememberSession)
     if (!rememberSession) {
       void persistence.clear()
     } else {
       ragEngine.getDocuments().forEach((doc) => void persistence.saveDocument(doc))
     }
-  }, [persistence, ragEngine, rememberSession, sessionRestored])
+  }, [isSharedPreview, persistence, ragEngine, rememberSession, sessionRestored])
 
   // Compared by value: the settings panel recreates this object on every edit.
   const embeddingKey = aiConfig.embedding ? JSON.stringify(aiConfig.embedding) : ""
@@ -439,6 +472,7 @@ export default function QuantumPDFChatbot() {
           ...(response.hallucinationDetected !== undefined && { hallucinationDetected: response.hallucinationDetected }),
           ...(response.verifiedClaims && { verifiedClaims: response.verifiedClaims }),
           ...(response.warnings?.length && { warnings: response.warnings }),
+          ...(response.images?.length && { images: response.images }),
         },
       })
     } catch (error) {
@@ -484,8 +518,9 @@ export default function QuantumPDFChatbot() {
     return 'normal'
   }
 
-  const handleDocumentUpload = async (document: Document) => {
+  const handleDocumentUpload = async (document: Document, images: ExtractedImage[] = []) => {
     try {
+      const imagePassages = addAltTextPassages(document, images)
       logger.debug("=== Page: Document upload started ===")
       logger.debug("Received document:", {
         name: document.name,
@@ -536,6 +571,7 @@ export default function QuantumPDFChatbot() {
       logger.debug("🔄 Adding document to store...")
       addDocument(document)
       if (rememberSession) void persistence.saveDocument(document)
+      await getImageLibrary().add(document, images, imagePassages)
       logger.debug("✅ Document successfully added to store")
 
       // Add to vector database
@@ -600,6 +636,7 @@ export default function QuantumPDFChatbot() {
     try {
       ragEngine.removeDocument(id)
       removeDocument(id)
+      await getImageLibrary().removeDocument(id)
       await persistence.deleteDocument(id)
       await vectorDB.deleteDocument(id)
 
@@ -632,6 +669,7 @@ export default function QuantumPDFChatbot() {
       clearDocuments()
       ragEngine.clearDocuments()
       void persistence.clear()
+      void getImageLibrary().clear()
       vectorDB.clear().catch((error) => console.error("Failed to clear vector database:", error))
       setActiveTab("documents")
     }
@@ -642,6 +680,7 @@ export default function QuantumPDFChatbot() {
   const handleClearSavedData = async () => {
     setIsSharedPreview(false)
     await persistence.clear()
+    await getImageLibrary().clear()
     ragEngine.clearDocuments()
     clearDocuments()
     clearMessages()
@@ -772,6 +811,12 @@ export default function QuantumPDFChatbot() {
                         <h2 className={SIDEBAR_HEADING_CLASS}>Library</h2>
                         <DocumentLibrary documents={documents} onRemoveDocument={handleRemoveDocument} />
                       </section>
+                      {imageTools.images.length > 0 && (
+                        <section className="space-y-3">
+                          <h2 className={SIDEBAR_HEADING_CLASS}>Pictures ({imageTools.images.length})</h2>
+                          <DocumentImages tools={imageTools} />
+                        </section>
+                      )}
                     </div>
                   </TabsContent>
 

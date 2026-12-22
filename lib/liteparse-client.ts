@@ -9,6 +9,7 @@
  */
 import { buildChunks, joinPages, type ChunkSizeOptions, type TextChunk } from "./advanced-chunking"
 import { logger } from "./logger"
+import { ensureOcrData } from "./ocr-data"
 import type { ExtractedImage } from "@/types/multimodal-types"
 
 
@@ -89,9 +90,20 @@ export async function extractPdf(
   // below and falls back to PDF.js.
   try {
     const { LiteParse } = await import("@llamaindex/liteparse")
+    const ocrLanguage = options.ocrLanguage ?? "eng"
+    let tessdataPath: string | undefined
+    if (options.enableOCR) {
+      try {
+        tessdataPath = await ensureOcrData(ocrLanguage)
+      } catch (error) {
+        // Pages with real text can still be read.
+        warnings.push(`OCR was skipped: ${error instanceof Error ? error.message : "language data unavailable"}`)
+      }
+    }
     const parser = new LiteParse({
-      ocrEnabled: !!options.enableOCR,
-      ocrLanguage: options.ocrLanguage ?? "eng",
+      ocrEnabled: !!tessdataPath,
+      ocrLanguage,
+      ...(tessdataPath && { tessdataPath }),
       quiet: true,
     })
     const result = await parser.parse(buffer)

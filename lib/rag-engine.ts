@@ -133,6 +133,10 @@ interface Phase1Result {
   questionType: string
   tokensUsed: number
   groundednessScore?: number
+  images?: ImageRef[]
+  /** The pictures the model was shown; every later check needs to see them too. */
+  imageParts?: ContentPart[]
+  warnings?: string[]
 }
 
 /** Output of the LLM fact-check (phase 2, and the re-check after a revision). */
@@ -186,13 +190,15 @@ export interface EnhancedQueryResponse {
   warnings?: string[]
   /** Per-claim verifier counts for the final answer, when available. */
   verifiedClaims?: { total: number; supported: number; unsupportedClaims: string[] }
+  /** Pictures that belong to the evidence, best first. */
+  images?: ImageRef[]
 }
 
 
 
 import { logger } from "./logger"
 import type { TextChunk } from "./advanced-chunking"
-import { AIClient, isAbortError, type AIConfig, type ChatMessage } from "./ai-client"
+import { AIClient, AIProviderError, isAbortError, type AIConfig, type ChatMessage, type ContentPart } from "./ai-client"
 import {
     Evaluations,
     Guardrails,
@@ -200,6 +206,7 @@ import {
     createQueryEvaluation,
     storeEvaluation
 } from "./guardrails"
+import type { ImageHit, ImageRef, ImageSource } from "./image-library"
 import { effectivePipelineSettings, sanitizePipelineSettings, type RAGPipelineSettings } from "./pipeline-settings"
 import { QueryProcessor, type QueryAnalysis } from "./query-processor"
 import { getTelemetry } from "./telemetry"
@@ -275,6 +282,18 @@ export interface RAGEngineStatus {
   textGenerationAvailable: boolean
 }
 
+/** Pictures per answer: each costs roughly as much as a page of text. */
+const MAX_ANSWER_IMAGES = 3
+
+/** The prompt, followed by the pictures it may draw on. */
+function withPictures(prompt: string, pictures?: ContentPart[]): string | ContentPart[] {
+  if (!pictures) return prompt
+  return [
+    { type: "text", text: `${prompt}\n\nThe pictures below come from the same documents and count as sources. Cite them the same way as text.` },
+    ...pictures,
+  ]
+}
+
 export class RAGEngine {
   private documents: Document[] = []
   private aiClient: AIClient | null = null
@@ -284,6 +303,7 @@ export class RAGEngine {
   private initGeneration = 0
   /** External vector store queried at retrieval time (null = in-browser index only). */
   private vectorSearch: VectorSearchFn | null = null
+  private imageSource: ImageSource | null = null
   /** Chunks scoring below this fraction of the best match are dropped (see findRelevantChunks). */
   private relativeFloor = 0.5
   
@@ -422,6 +442,48 @@ export class RAGEngine {
    */
   setVectorSearch(fn: VectorSearchFn | null) {
     this.vectorSearch = fn
+  }
+
+  /** Pictures from the documents, shown with answers and (when switched on) to the model. */
+  setImageSource(source: ImageSource | null) {
+    this.imageSource = source
+  }
+
+  /** Append passages (such as picture descriptions) to a document; returns the updated copy. */
+  async addPassages(
+    documentId: string,
+    passages: ReadonlyArray<{ content: string; page?: number; section?: string }>,
+  ): Promise<Document> {
+    const current = this.documents.find((doc) => doc.id === documentId)
+    if (!current) throw new Error("That document is no longer loaded")
+    if (!this.aiClient) throw new Error("Connect an AI provider first")
+    if (passages.length === 0) return current
+    const space = this.aiClient.embeddingSpaceId
+    const vectors = await this.aiClient.generateEmbeddings(passages.map((passage) => passage.content))
+
+    // Re-read: the document may have been removed or re-embedded while waiting.
+    const index = this.documents.findIndex((doc) => doc.id === documentId)
+    const doc = this.documents[index]
+    if (!doc) throw new Error("That document was removed")
+    if (doc.embeddingSpace !== undefined && doc.embeddingSpace !== space) {
+      throw new Error("The embedding model changed meanwhile. Try again.")
+    }
+    const count = doc.chunks.length
+    const extend = <T,>(list: Array<T | null> | undefined, added: Array<T | null>) =>
+      list || added.some((value) => value !== null)
+        ? [...Array.from({ length: count }, (_, i) => list?.[i] ?? null), ...added]
+        : undefined
+    const updated: Document = {
+      ...doc,
+      chunks: [...this.toPlainChunks(doc.chunks), ...passages.map((passage) => passage.content)],
+      embeddings: [...doc.embeddings, ...vectors],
+      chunkPages: extend(doc.chunkPages, passages.map((passage) => passage.page ?? null)),
+      chunkPageEnds: extend(doc.chunkPageEnds, passages.map(() => null)),
+      chunkSections: extend(doc.chunkSections, passages.map((passage) => passage.section ?? null)),
+    }
+    this.documents = this.documents.map((entry, i) => (i === index ? updated : entry))
+    this.queryProcessor.invalidateCache([documentId])
+    return updated
   }
 
   /** Re-initialize with a new config; re-embeds documents if the embedding model changed. */
@@ -1722,7 +1784,7 @@ export class RAGEngine {
           settings.topK,
           settings.relativeFloor,
           settings.visionEnabled,
-          settings.imageIndexMode,
+          this.imageSource?.version ?? 0,
           run.tokenBudget,
           run.generation.temperature ?? null,
           run.generation.maxTokens ?? null,
@@ -1740,6 +1802,7 @@ export class RAGEngine {
         ...(cachedResponse.hallucinationDetected !== undefined && { hallucinationDetected: cachedResponse.hallucinationDetected }),
         ...(cachedResponse.verifiedClaims && { verifiedClaims: cachedResponse.verifiedClaims }),
         ...(cachedResponse.warnings && { warnings: cachedResponse.warnings }),
+        ...(cachedResponse.images && { images: cachedResponse.images }),
       })
 
       if (history.length === 0 && !bypassCache) {
@@ -1826,6 +1889,7 @@ export class RAGEngine {
           ...(response.hallucinationDetected !== undefined && { hallucinationDetected: response.hallucinationDetected }),
           ...(response.verifiedClaims && { verifiedClaims: response.verifiedClaims }),
           ...(response.warnings && { warnings: response.warnings }),
+          ...(response.images && { images: response.images }),
         }, cacheScope)
         logger.debug(`[${queryId}] Response cached for future queries`)
       }
@@ -1890,7 +1954,7 @@ export class RAGEngine {
     // Every answer grounded in documents is fact-checked, including "simple" ones:
     // the groundedness score shown to the user comes from this check.
     let phase2Result: VerificationResult | null = null
-    const runWarnings: string[] = []
+    const runWarnings: string[] = [...(phase1Result.warnings ?? [])]
     if (hasContext && run.settings.factCheckEnabled) {
       run.emit({ type: "phase", phase: "verify" })
       try {
@@ -1934,6 +1998,7 @@ export class RAGEngine {
       }
     }
     if (runWarnings.length > 0) phase3Result.warnings = runWarnings
+    if (phase1Result.images?.length) phase3Result.images = phase1Result.images
 
     // ==================== EVALUATION: Track Metrics ====================
     try {
@@ -2112,7 +2177,7 @@ export class RAGEngine {
         }
       }
 
-      let relevantChunks = this.findRelevantChunks(
+      let relevantChunks: RetrievedChunk[] = this.findRelevantChunks(
         questionEmbedding, 
         adjustedChunkLimit, 
         filters, 
@@ -2224,6 +2289,13 @@ export class RAGEngine {
         logger.debug(`Total chunks after merge: ${relevantChunks.length}`)
       }
 
+      // Pictures that look like the question: put their passages next to the best match,
+      // where the token budget cannot push them out.
+      const imageHits = await this.findImages(question, filters)
+      run.signal?.throwIfAborted()
+      const hitChunks = this.chunksForImages(imageHits.slice(0, 2), relevantChunks)
+      if (hitChunks.length > 0) relevantChunks = [relevantChunks[0], ...hitChunks, ...relevantChunks.slice(1)]
+
       // Optimize chunks for token budget
       logger.debug("Optimizing chunks for token budget:", tokenBudget)
       const optimizedChunks = this.optimizeChunksForTokens(relevantChunks, tokenBudget)
@@ -2239,12 +2311,16 @@ export class RAGEngine {
       }).join("\n\n---\n\n")
       logger.debug("Context length:", context.length, "characters")
 
+      const images = this.imageSource?.related(optimizedChunks, imageHits, MAX_ANSWER_IMAGES) ?? []
+      let imageParts = run.settings.visionEnabled ? await this.loadImageParts(images) : undefined
+      const warnings: string[] = []
+
       // Generate initial response with enhanced prompt (include conversation history)
       const systemPrompt = this.createEnhancedSystemPrompt(questionType)
       const userPrompt = this.createPhase1UserPrompt(question, context, conversationHistory)
       
       logger.debug("Generating AI response...")
-      const messages: Array<{ role: "system" | "user" | "assistant"; content: string }> = [
+      const messages: ChatMessage[] = [
         { role: "system" as const, content: systemPrompt }
       ]
       
@@ -2258,12 +2334,24 @@ export class RAGEngine {
       }
       
       // Add current question
-      messages.push({ role: "user" as const, content: userPrompt })
+      messages.push({ role: "user" as const, content: withPictures(userPrompt, imageParts) })
 
       // Generate response with low temperature for deterministic, factual responses
       run.signal?.throwIfAborted()
       run.emit({ type: "phase", phase: "draft" })
-      const initialResponse = await this.writeDraft(messages, run)
+      let initialResponse: string
+      try {
+        initialResponse = await this.writeDraft(messages, run)
+      } catch (error) {
+        // Text-only models reject the whole request when a picture is attached.
+        const refused = error instanceof AIProviderError && [400, 404, 413, 415, 422].includes(error.status ?? 0)
+        if (!imageParts || !refused || run.signal?.aborted) throw error
+        console.warn("The model refused the pictures; answering from text only:", error)
+        warnings.push("This model did not accept pictures, so the answer uses text only")
+        imageParts = undefined
+        messages[messages.length - 1] = { role: "user", content: userPrompt }
+        initialResponse = await this.writeDraft(messages, run)
+      }
       logger.debug("AI response generated, length:", initialResponse.length)
 
       // Cheap lexical groundedness estimate. The LLM verifier (phase 2) replaces
@@ -2283,7 +2371,10 @@ export class RAGEngine {
         initialResponse: responseWithCitations.trim(),
         questionType,
         tokensUsed: this.estimateTokens(systemPrompt + userPrompt + responseWithCitations),
-        groundednessScore: groundednessResult.groundednessScore
+        groundednessScore: groundednessResult.groundednessScore,
+        images,
+        imageParts,
+        warnings,
       }
     } catch (error) {
       if (run.signal?.aborted || isAbortError(error)) throw error
@@ -2297,6 +2388,51 @@ export class RAGEngine {
         tokensUsed: 0
       }
     }
+  }
+
+  /** Pictures that look like what is asked; optional, so a failure only costs the pictures. */
+  private async findImages(question: string, filters?: RAGFilterOptions): Promise<ImageHit[]> {
+    if (!this.imageSource) return []
+    try {
+      return await this.imageSource.search(question, filters?.documentIds)
+    } catch (error) {
+      console.warn("Searching pictures failed; continuing with text:", error)
+      return []
+    }
+  }
+
+  private chunksForImages(hits: ImageHit[], present: RetrievedChunk[]): RetrievedChunk[] {
+    return hits.flatMap(({ documentId, chunkIndex }) => {
+      const doc = this.documents.find((d) => d.id === documentId)
+      const chunk = chunkIndex === undefined ? undefined : doc?.chunks[chunkIndex]
+      if (!doc || chunkIndex === undefined || !chunk) return []
+      if (present.some((c) => c.documentId === documentId && c.chunkIndex === chunkIndex)) return []
+      const page = doc.chunkPages?.[chunkIndex]
+      const section = doc.chunkSections?.[chunkIndex]
+      return [{
+        content: this.toPlainChunks([chunk])[0],
+        source: doc.name,
+        documentId,
+        documentName: doc.name,
+        similarity: present[0]?.similarity ?? 0.5,
+        chunkIndex,
+        ...(typeof page === "number" && { page }),
+        ...(section && { section }),
+      }]
+    })
+  }
+
+  private async loadImageParts(images: ImageRef[]): Promise<ContentPart[] | undefined> {
+    const parts: ContentPart[] = []
+    for (const image of images) {
+      const data = await this.imageSource?.load(image.id)
+      if (!data) continue
+      parts.push(
+        { type: "text", text: `[SOURCE: ${image.documentName}${image.page ? ` | Page ${image.page}` : ""}] Picture: ${image.label}` },
+        { type: "image", ...data },
+      )
+    }
+    return parts.length > 0 ? parts : undefined
   }
 
   /** The answering call: streamed to `run.emit` when streaming is on, otherwise in one piece. */
@@ -2327,12 +2463,18 @@ export class RAGEngine {
    * plus an overall pass/revise verdict. `verification` is null when the
    * model's JSON could not be parsed.
    */
-  private async verifyAnswer(question: string, context: string, answer: string, signal?: AbortSignal): Promise<VerificationResult> {
+  private async verifyAnswer(
+    question: string,
+    context: string,
+    answer: string,
+    signal?: AbortSignal,
+    imageParts?: ContentPart[],
+  ): Promise<VerificationResult> {
     const prompt = this.createVerificationPrompt(question, context, answer)
     const response = await this.aiClient!.generateText(
       [
         { role: "system", content: "You are a meticulous fact-checker. Return structured JSON only." },
-        { role: "user", content: prompt },
+        { role: "user", content: withPictures(prompt, imageParts) },
       ],
       { temperature: 0, effort: "low", signal }
     )
@@ -2374,7 +2516,7 @@ export class RAGEngine {
 
   private async phase2_SelfCritique(phase1Result: Phase1Result, signal?: AbortSignal): Promise<VerificationResult> {
     logger.debug("Phase 2: LLM verification of the draft")
-    return this.verifyAnswer(phase1Result.question, phase1Result.context, phase1Result.initialResponse, signal)
+    return this.verifyAnswer(phase1Result.question, phase1Result.context, phase1Result.initialResponse, signal, phase1Result.imageParts)
   }
 
   private async phase3_Refinement(
@@ -2402,7 +2544,7 @@ export class RAGEngine {
           role: "system",
           content: "You are a technical writer. Produce clean, well-formatted answers grounded in the provided sources. No preamble, no meta-commentary, no confidence ratings."
         },
-        { role: "user", content: refinementPrompt }
+        { role: "user", content: withPictures(refinementPrompt, phase1Result.imageParts) }
       ], {
         temperature: run.generation.temperature ?? 0.1,
         ...(run.generation.maxTokens !== undefined && { maxTokens: run.generation.maxTokens }),
@@ -2416,7 +2558,7 @@ export class RAGEngine {
       // hallucination flag describe the final answer rather than the draft.
       run.emit({ type: "phase", phase: "verify" })
       try {
-        finalCheck = await this.verifyAnswer(phase1Result.question, phase1Result.context, finalResponse, run.signal)
+        finalCheck = await this.verifyAnswer(phase1Result.question, phase1Result.context, finalResponse, run.signal, phase1Result.imageParts)
         checkTokens += finalCheck.tokensUsed
       } catch (error) {
         if (run.signal?.aborted || isAbortError(error)) throw error

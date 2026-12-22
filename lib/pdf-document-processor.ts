@@ -12,13 +12,15 @@
 import type { ExtractedImage, MultimodalMetadata } from "@/types/multimodal-types"
 import { assessExtractionQuality, buildChunks, joinPages, type ChunkSizeOptions, type TextChunk } from "./advanced-chunking"
 import { EquationExtractor } from "./equation-extractor"
-import { PDFImageExtractor } from "./image-extractor"
+import { extractPdfImages } from "./image-extractor"
 import { loadPdfJs } from "./pdf-client"
 import { PDFTableExtractor } from "./table-extractor"
 import { logger } from "./logger"
 
 /** Text is already extracted by then; images/tables/equations are best-effort. */
 const MULTIMODAL_TIMEOUT_MS = 30_000
+/** Ends first, so tables and equations still get a turn and no picture is thrown away. */
+const IMAGE_TIME_LIMIT_MS = 20_000
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -108,7 +110,6 @@ interface RouteResponse {
 
 export class PdfDocumentProcessor {
   private aborted = false
-  private imageExtractor: PDFImageExtractor | null = null
   private tableExtractor: PDFTableExtractor | null = null
   private equationExtractor: EquationExtractor | null = null
 
@@ -300,24 +301,17 @@ export class PdfDocumentProcessor {
     }).promise
 
     try {
-      if (!this.imageExtractor) {
-        this.imageExtractor = new PDFImageExtractor({ maxPages: 3, quality: 0.85, scale: 1.4 })
-      }
       if (!this.tableExtractor) this.tableExtractor = new PDFTableExtractor()
       if (!this.equationExtractor) this.equationExtractor = new EquationExtractor()
 
-      const inline = await this.imageExtractor.extractInlineImages(
-        pdf,
-        documentId,
-        { maxImages: 20, minWidth: 64, minHeight: 64, quality: 0.8 },
-        (p) =>
-          onProgress?.({
-            stage: p.stage,
-            progress: 60 + (p.processed / Math.max(p.total || 1, 1)) * 10,
-            method: "Inline Image Extraction",
-            currentPage: p.pageNumber,
-            totalPages: p.total,
-          }),
+      const pictures = await extractPdfImages(pdf, pdfjs.OPS, documentId, Date.now() + IMAGE_TIME_LIMIT_MS, (page, total) =>
+        onProgress?.({
+          stage: "Finding pictures...",
+          progress: 60 + (page / total) * 10,
+          method: "Picture extraction",
+          currentPage: page,
+          totalPages: total,
+        }),
       )
 
       const tableResult = await this.tableExtractor.extractTablesFromText(
@@ -348,7 +342,7 @@ export class PdfDocumentProcessor {
           }),
       )
 
-      const images = [...previews, ...inline.images]
+      const images = [...previews, ...pictures]
       return {
         images,
         tables: tableResult.tables,

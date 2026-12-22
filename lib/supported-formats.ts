@@ -15,6 +15,9 @@ export const SUPPORTED_EXTENSIONS: readonly string[] = [
   "csv", "tsv",
 ]
 
+/** Pictures that can be uploaded on their own. */
+export const IMAGE_EXTENSIONS: readonly string[] = ["png", "jpg", "jpeg", "webp"]
+
 /** The extension of a filename, lowercased and without the dot. */
 export function extensionOf(fileName: string): string {
   const dot = fileName.lastIndexOf(".")

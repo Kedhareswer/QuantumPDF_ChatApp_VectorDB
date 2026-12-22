@@ -1,4 +1,5 @@
-import { expect, test, type Page, type Route } from "@playwright/test"
+import { expect, test } from "@playwright/test"
+import { seedSavedSettings, stubGroq, textOf, type ChatRequest } from "./helpers"
 
 /**
  * Full browser flow against the production build: configure a provider,
@@ -37,63 +38,25 @@ function buildPdf(pages: string[]): Buffer {
 const PAGE_1 = "Shipping is free for orders above fifty euros within the European Union."
 const PAGE_2 = "The product warranty lasts 24 months from the date of purchase and covers manufacturing defects."
 
-/** Stub Groq's chat-completions endpoint; returns the prompts it saw. */
-async function stubGroq(page: Page) {
-  const prompts: string[] = []
-  await page.route("https://api.groq.com/**", async (route: Route) => {
-    const cors = {
-      "access-control-allow-origin": "*",
-      "access-control-allow-headers": "*",
-      "access-control-allow-methods": "POST, OPTIONS",
-    }
-    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors })
-    const body = route.request().postDataJSON() as { messages: Array<{ role: string; content: string }>; stream?: boolean }
-    const system = body.messages[0]?.content ?? ""
-    const user = body.messages[body.messages.length - 1]?.content ?? ""
-    prompts.push(user)
-    let content = "OK"
-    if (system.includes("fact-checker")) {
-      content = JSON.stringify({ claims: [{ claim: "The warranty lasts 24 months", supported: true }], verdict: "pass" })
-    } else if (user.includes("<sources>")) {
-      content = "The warranty lasts 24 months from purchase [e2e-handbook.pdf, p.2]."
-    }
-    await route.fulfill({
-      status: 200,
-      headers: { ...cors, "content-type": "application/json" },
-      body: JSON.stringify({ choices: [{ message: { role: "assistant", content }, finish_reason: "stop" }] }),
-    })
-  })
-  return prompts
+function reply(request: ChatRequest): string {
+  if (textOf(request.messages[0]?.content).includes("fact-checker")) {
+    return JSON.stringify({ claims: [{ claim: "The warranty lasts 24 months", supported: true }], verdict: "pass" })
+  }
+  return textOf(request.messages[request.messages.length - 1]?.content).includes("<sources>")
+    ? "The warranty lasts 24 months from purchase [e2e-handbook.pdf, p.2]."
+    : "OK"
 }
 
-test.beforeEach(async ({ page }) => {
-  await page.addInitScript(() => {
-    if (sessionStorage.getItem("e2e-seeded")) return // keep state across the reload step
-    sessionStorage.setItem("e2e-seeded", "1")
-    localStorage.setItem("quantum-pdf-tour-completed", "true")
-    localStorage.setItem(
-      "quantum-pdf-store",
-      JSON.stringify({
-        state: {
-          aiConfig: { provider: "groq", apiKey: "", model: "openai/gpt-oss-120b", baseUrl: "https://api.groq.com/openai/v1" },
-          vectorDBConfig: { provider: "local", dimension: 1536 },
-          activeTab: "settings",
-          fastMode: false,
-          rememberSession: true,
-        },
-        version: 3,
-      }),
-    )
-  })
-})
+test.beforeEach(({ page }) => seedSavedSettings(page))
 
 test("upload a PDF, ask a question, get a page-cited, fact-checked answer that survives a reload", async ({ page }) => {
-  const prompts = await stubGroq(page)
+  const seen = await stubGroq(page, reply)
+  const prompts = () => seen.map((request) => textOf(request.messages[request.messages.length - 1]?.content))
   await page.goto("/")
 
   // Configure the provider: entering a key triggers (debounced) engine initialization.
   await page.getByPlaceholder("Enter your API key").first().fill("gsk_e2e_test_key")
-  await expect.poll(() => prompts.some((p) => p.includes("Reply with OK")), { timeout: 30_000 }).toBe(true)
+  await expect.poll(() => prompts().some((p) => p.includes("Reply with OK")), { timeout: 30_000 }).toBe(true)
 
   // Upload through the real /api/pdf/extract route.
   await page.locator('[data-tour="tab-documents"]').first().click()
@@ -116,7 +79,7 @@ test("upload a PDF, ask a question, get a page-cited, fact-checked answer that s
 
   // The answering prompt labelled the chunk with the pages it spans: both pages
   // are short, so the chunker merges them, and the warranty text is on page 2.
-  const answerPrompt = prompts.find((p) => p.includes("<sources>")) ?? ""
+  const answerPrompt = prompts().find((p) => p.includes("<sources>")) ?? ""
   expect(answerPrompt).toContain("[SOURCE: e2e-handbook.pdf | Pages 1–2]")
   expect(answerPrompt).toMatch(/Pages 1–2\][\s\S]*warranty/)
 
