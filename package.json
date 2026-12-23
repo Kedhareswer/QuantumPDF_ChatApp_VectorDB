@@ -15,6 +15,8 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@a2ui/react": "0.17.1",
+    "@a2ui/web_core": "0.18.0",
     "@firecrawl/anydoc-wasm": "^0.2.5",
     "@huggingface/inference": "^4.14.3",
     "@llamaindex/liteparse": "^2.26.0",
@@ -45,6 +47,7 @@
     "remark-math": "^6.0.0",
     "tailwind-merge": "^3.7.3",
     "unpdf": "^3.1.0",
+    "zod": "^3.25.76",
     "zustand": "^5.1.1"
   },
   "devDependencies": {
@@ -67,6 +70,7 @@
   },
   "overrides": {
     "postcss": "$postcss",
-    "katex": "$katex"
+    "katex": "$katex",
+    "@a2ui/markdown-it": "0.2.6"
   }
 }

@@ -1,11 +1,11 @@
 # Security Residuals
 
-**Last reviewed:** 2026-08-08
+**Last reviewed:** 2026-12-24
 
-`npm audit` currently reports **2 moderate, 0 high, 0 critical** — both entries are
-the same accepted residual described below.
+`npm audit` currently reports **0 moderate, 4 high, 0 critical** — all four are the `zod` residual below; the `uuid` one
+is no longer reported but still applies.
 
-## Accepted residual
+## Accepted residuals
 
 ### `uuid` < 11.1.1 — via `weaviate-ts-client` (2 audit entries)
 
@@ -17,6 +17,22 @@ the same accepted residual described below.
   `weaviate-ts-client@1.3.1`.
 - **Future resolution:** `weaviate-ts-client` is deprecated; migrating to the
   maintained `weaviate-client` package resolves this.
+
+### `zod` < 4.6.6 — via `@a2ui/web_core` 0.18.0 and `@a2ui/react` 0.17.1 (4 audit entries, high)
+
+- **Advisory:** GHSA-mrhx-c7xc-m3w5 — validating a very large array collects one
+  issue per failing element with no cap, which can use up memory.
+- **Why accepted:** the A2UI renderer draws the interactive part of an answer in
+  the reader's own browser, and Zod only sees what `parseA2ui` in
+  `lib/a2ui-answer.ts` lets through: at most 40,000 characters, 24 messages and
+  120 components. Nothing on the server uses these packages. The worst case is a
+  slow tab for the person whose own model wrote the block.
+- **Why not upgraded:** the fixed pair (`@a2ui/web_core` 0.19.0, `@a2ui/react`
+  0.17.2) moved to Zod 4 but still reads Zod 3 internals to find child
+  components, so nested components are not drawn at all (checked 2026-12-24).
+- **Future resolution:** move to the first release on which
+  `__tests__/a2ui-render.test.tsx` passes, and remove the `@a2ui/markdown-it`
+  override in `package.json` with it.
 
 ## History
 

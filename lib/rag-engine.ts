@@ -207,6 +207,7 @@ import {
     storeEvaluation
 } from "./guardrails"
 import type { ImageHit, ImageRef, ImageSource } from "./image-library"
+import { A2UI_PROMPT, splitAnswer } from "./a2ui-answer"
 import { effectivePipelineSettings, sanitizePipelineSettings, type RAGPipelineSettings } from "./pipeline-settings"
 import { QueryProcessor, type QueryAnalysis } from "./query-processor"
 import { getTelemetry } from "./telemetry"
@@ -1779,6 +1780,7 @@ export class RAGEngine {
           settings.hydeEnabled,
           settings.stepBackEnabled,
           settings.factCheckEnabled,
+          settings.interactiveAnswersEnabled,
           settings.maxRevisions,
           settings.outputGuardrailsEnabled,
           settings.topK,
@@ -2316,7 +2318,7 @@ export class RAGEngine {
       const warnings: string[] = []
 
       // Generate initial response with enhanced prompt (include conversation history)
-      const systemPrompt = this.createEnhancedSystemPrompt(questionType)
+      const systemPrompt = this.createEnhancedSystemPrompt(questionType, run.settings.interactiveAnswersEnabled)
       const userPrompt = this.createPhase1UserPrompt(question, context, conversationHistory)
       
       logger.debug("Generating AI response...")
@@ -3289,7 +3291,7 @@ Only output the expanded query and alternatives, nothing else.`
     return truncated + '... [truncated]'
   }
 
-  private createEnhancedSystemPrompt(questionType: string): string {
+  private createEnhancedSystemPrompt(questionType: string, interactive = false): string {
     const typeFormats: Record<string, string> = {
       summary: 'Organise your answer with ## headings for each major theme.',
       analysis: 'Structure: 1) Background, 2) Key findings with evidence, 3) Implications.',
@@ -3310,7 +3312,7 @@ Citation rules:
 - If the passages do not contain enough information to answer, write: "Not found in the provided documents."
 
 Format: ${format}
-Start your answer directly — no preamble like "Based on the documents...".`
+Start your answer directly — no preamble like "Based on the documents...".${interactive ? `\n\n${A2UI_PROMPT}` : ''}`
   }
 
   private createPhase1UserPrompt(question: string, context: string, conversationHistory?: Array<{ role: 'user' | 'assistant'; content: string }>): string {
@@ -3395,7 +3397,7 @@ ${context}
 ${answer}
 </answer>
 
-Split the answer into its individual factual claims. For each claim decide whether the sources state or directly imply it. A claim citing the wrong source, or adding detail the sources lack, is NOT supported. Statements that the documents lack information are supported when the sources indeed lack it.
+Split the answer into its individual factual claims.${answer.includes('```a2ui') ? ' The ```a2ui block describes an interface: check the facts in its text values like any other claim, and ignore its structure.' : ''} For each claim decide whether the sources state or directly imply it. A claim citing the wrong source, or adding detail the sources lack, is NOT supported. Statements that the documents lack information are supported when the sources indeed lack it.
 
 Respond with JSON only — no prose:
 {
@@ -3429,7 +3431,7 @@ Revise the draft to fix all issues listed above:
 - Remove or replace any hallucinated or uncited claims
 - Add missing citations using the source labels from the SOURCE headers (add ", p.N" or ", Section" only when the header shows one)
 - Cover any missing aspects of the question that the sources support
-- Keep all valid, cited content from the draft
+- Keep all valid, cited content from the draft${phase1Result.initialResponse.includes('```a2ui') ? '\n- Keep the ```a2ui block after the answer, as valid JSON lines, and correct the facts in it the same way' : ''}
 
 Output only the final answer — no explanations, no meta-commentary.`
   }
@@ -3460,7 +3462,8 @@ Output only the final answer — no explanations, no meta-commentary.`
     const chunkTexts = chunks.map((c) => (c.content || '').toLowerCase())
     const chunkWordSets = chunkTexts.map((t) => new Set(words(t)))
 
-    const sentences = response
+    // The interface block restates the answer as JSON; its lines are not sentences.
+    const sentences = splitAnswer(response).text
       .split(/\n+|(?<=[.!?])\s+(?=[A-Z0-9"“(])/)
       .map((line) => line.replace(/\[[^\]]*\]/g, '').replace(/^\s*(?:#{1,6}|[-*•]|\d+[.)])\s*/, '').trim())
       .filter((line) => line.length > 20 && !/^\|/.test(line) && !/not found in the provided documents/i.test(line))

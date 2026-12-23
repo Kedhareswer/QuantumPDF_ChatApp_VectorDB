@@ -61,7 +61,7 @@ export function ChatInterface({ input, setInput, inputRef, restoring, queue, onA
         <div className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6 sm:py-12">
           {messages.length > 0 ? (
             <div className="space-y-8">
-              {messages.map((message) => <ChatMessage key={message.id} message={message} />)}
+              {messages.map((message) => <ChatMessage key={message.id} message={message} onAsk={ask} busy={isProcessing || modelStatus !== "ready"} />)}
             </div>
           ) : (
             !restoring && <StartGuide queue={queue} onConnect={onConnect} onPickFiles={onPickFiles} onSample={onSample} onAsk={ask} />

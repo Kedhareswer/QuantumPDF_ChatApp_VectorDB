@@ -216,6 +216,11 @@ export function PipelineSettings() {
           toggle: "streamingEnabled",
         },
         {
+          title: "Interactive answers",
+          detail: "Lets the model add key figures, tabs, choices and follow-up buttons to an answer, as A2UI. Adds about 1,000 tokens to each question.",
+          toggle: "interactiveAnswersEnabled",
+        },
+        {
           title: "Fact check",
           detail: "A second call checks every claim against your documents.",
           toggle: "factCheckEnabled",

@@ -1,6 +1,7 @@
 "use client"
 
 import { ChatActions } from "@/components/chat-actions"
+import { splitAnswer } from "@/lib/a2ui-answer"
 import { ChatInterface } from "@/components/chat-interface"
 import type { AskOptions } from "@/components/composer"
 import { ConfirmHost } from "@/components/confirm-dialog"
@@ -364,7 +365,7 @@ export default function QuantumPDFChatbot() {
     const recentHistory = messages
       .filter((msg) => !msg.metadata?.streaming)
       .slice(-10)
-      .map((msg) => ({ role: msg.role, content: msg.content }))
+      .map((msg) => ({ role: msg.role, content: msg.role === "assistant" ? splitAnswer(msg.content).text : msg.content }))
 
     addMessage(userMessage)
     setIsProcessing(true)

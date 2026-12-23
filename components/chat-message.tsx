@@ -3,8 +3,10 @@
 import { AnswerProgress } from "@/components/answer-progress"
 import { AnswerSources } from "@/components/answer-sources"
 import { AnswerText } from "@/components/answer-text"
+import { AnswerSurface, loadSurfaceRenderer } from "@/components/answer-surface"
 import { AnswerImages } from "@/components/document-images"
 import { Button } from "@/components/ui/button"
+import { splitAnswer } from "@/lib/a2ui-answer"
 import { getNumberedChunks } from "@/lib/answer-passages"
 import { holdCitations, linkCitations } from "@/lib/citation-format"
 import { useAppStore, type Message } from "@/lib/store"
@@ -103,12 +105,19 @@ function Problems({ title, items }: { title: string; items: string[] }) {
   )
 }
 
-export function ChatMessage({ message }: { message: Message }) {
+export function ChatMessage({ message, onAsk, busy }: { message: Message; onAsk: (question: string) => void; busy: boolean }) {
   const [cited, setCited] = useState<{ index: number; nonce: number }>()
   const isUser = message.role === "user"
   const metadata = message.metadata ?? {}
   const passages = getNumberedChunks(message)
-  const text = answerOnly(message.content)
+  const { text, ui } = splitAnswer(answerOnly(message.content))
+  const hasUi = ui !== null
+  const onCite = (index: number) => setCited({ index, nonce: Date.now() })
+
+  // Fetched while the answer is still being written, so the footer below it does not jump later.
+  useEffect(() => {
+    if (hasUi) void loadSurfaceRenderer().catch(() => {})
+  }, [hasUi])
   const unsupported = metadata.verifiedClaims?.unsupportedClaims ?? []
 
   return (
@@ -121,7 +130,8 @@ export function ChatMessage({ message }: { message: Message }) {
         <div className="message-bubble message-bubble-user whitespace-pre-wrap text-[15px] leading-6 [overflow-wrap:anywhere]">{message.content}</div>
       ) : (
         <div className="message-bubble message-bubble-assistant space-y-4">
-          {text && <AnswerText content={metadata.streaming ? holdCitations(text) : linkCitations(text, passages)} onCite={(index) => setCited({ index, nonce: Date.now() })} />}
+          {text && <AnswerText content={metadata.streaming ? holdCitations(text) : linkCitations(text, passages)} onCite={onCite} />}
+          {ui !== null && !metadata.streaming && !metadata.stopped && <AnswerSurface source={ui} passages={passages} onCite={onCite} onAsk={onAsk} busy={busy} />}
           {metadata.streaming ? (
             <AnswerProgress phase={metadata.streaming.phase} />
           ) : (

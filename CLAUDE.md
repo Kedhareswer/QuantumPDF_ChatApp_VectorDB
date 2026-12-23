@@ -62,6 +62,7 @@ QuantumPDF is a full-stack Next.js 16 + React 19 document analysis platform. All
 | `lib/session-persistence.ts` | IndexedDB persistence of documents + chat history across reloads |
 | `lib/pipeline-settings.ts` | Every pipeline switch: default, limits and how many AI calls it can cost |
 | `lib/image-library.ts` | Pictures from documents: storage, descriptions and matching by look |
+| `lib/a2ui-answer.ts` | The A2UI block of an answer: prompt section, splitting it from the text, size and structure checks |
 | `lib/guardrails.ts` | PII detection, injection prevention, rate limiting, output groundedness checks |
 | `lib/store.ts` | Zustand store (persistent) — messages, documents, AI config, vector DB config, UI state |
 
@@ -138,6 +139,16 @@ None are required: visitors paste their own provider key, which is kept in memor
 - **Markdown:** react-markdown + remark-gfm + rehype-katex
 - **Testing:** Vitest + @testing-library/react + jsdom, Playwright (E2E)
 - **Icons:** Lucide React
+
+## Interactive answers (A2UI)
+
+An answer is Markdown text, complete on its own. With "Interactive answers" on (the default), the answer prompt also lets the model end it with one fenced `a2ui` block of [A2UI v1.0](https://a2ui.org) messages, one JSON object per line.
+
+- `lib/a2ui-answer.ts` separates the block from the text (`splitAnswer`), limits it (40,000 characters, 24 messages, 120 components) and checks its structure (`a2uiProblem`: catalog components only, one tree under `root`, no loops). A block that fails is left out and the text stands; no second request is made.
+- `components/a2ui-catalog.tsx` is the catalog: Text, Column, Row, List, Card, Divider, Tabs, Button, ChoicePicker and TextField with the property names of the A2UI basic catalog, plus `Stat`. There is no Image, Video, AudioPlayer or `openUrl` on purpose: an answer must not load anything from another site. Add a component there, in `CHILD_PROPERTIES` and in `A2UI_PROMPT` together; a test compares the three.
+- `components/a2ui-surface.tsx` holds the renderer (`@a2ui/react`, `@a2ui/web_core`) and is loaded on demand by `components/answer-surface.tsx`. The only action is an event named `ask`: its `userMessage` becomes the reader's next question.
+- The block is stored with the answer, checked by the fact check, kept out of the word-overlap check, and removed from earlier answers before they are sent back as history.
+- `@a2ui/react` 0.17.1 and `@a2ui/web_core` 0.18.0 are pinned. The next release (0.17.2 with 0.19.0) moved to Zod 4 but still reads Zod 3 internals to find child components, so nothing nested is drawn; `__tests__/a2ui-render.test.tsx` fails on it. The pinned pair needs Zod 3, which has an advisory (GHSA-mrhx-c7xc-m3w5, memory use on very large lists); the size limits above are applied before Zod sees anything. Move to a newer release once that test passes on it.
 
 ## Interface rules
 

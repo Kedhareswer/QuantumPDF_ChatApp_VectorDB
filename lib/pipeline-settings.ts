@@ -30,6 +30,8 @@ export interface RAGPipelineSettings {
   hydeEnabled: boolean
   stepBackEnabled: boolean
   factCheckEnabled: boolean
+  /** Let the model add an A2UI interface (figures, tabs, choices, follow-up buttons) to an answer. */
+  interactiveAnswersEnabled: boolean
   /** How often a draft that fails the fact check may be rewritten. */
   maxRevisions: 0 | 1 | 2
   queryCacheEnabled: boolean
@@ -61,6 +63,7 @@ export const DEFAULT_PIPELINE_SETTINGS: Readonly<RAGPipelineSettings> = Object.f
   hydeEnabled: true,
   stepBackEnabled: true,
   factCheckEnabled: true,
+  interactiveAnswersEnabled: true,
   maxRevisions: 1,
   queryCacheEnabled: true,
   tokenBudget: "auto",
@@ -110,6 +113,7 @@ export function sanitizePipelineSettings(raw: unknown): RAGPipelineSettings {
     hydeEnabled: bool("hydeEnabled"),
     stepBackEnabled: bool("stepBackEnabled"),
     factCheckEnabled: bool("factCheckEnabled"),
+    interactiveAnswersEnabled: bool("interactiveAnswersEnabled"),
     maxRevisions: input.maxRevisions === 0 || input.maxRevisions === 1 || input.maxRevisions === 2 ? input.maxRevisions : d.maxRevisions,
     queryCacheEnabled: bool("queryCacheEnabled"),
     tokenBudget: typeof input.tokenBudget === "number" ? clamp(input.tokenBudget, PIPELINE_LIMITS.tokenBudget, 4000) : "auto",
