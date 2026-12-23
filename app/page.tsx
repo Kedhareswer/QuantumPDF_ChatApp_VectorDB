@@ -1,6 +1,7 @@
 "use client"
 
 import { ChatActions } from "@/components/chat-actions"
+import { SourceViewer } from "@/components/source-viewer"
 import { splitAnswer } from "@/lib/a2ui-answer"
 import { ChatInterface } from "@/components/chat-interface"
 import type { AskOptions } from "@/components/composer"
@@ -684,6 +685,7 @@ export default function QuantumPDFChatbot() {
             onSample={() => void addSample()}
           />
         </main>
+        <SourceViewer />
 
         <DropZone onFiles={queue.add} />
         <Notifications />

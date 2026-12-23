@@ -40,10 +40,49 @@ for (const width of [1440, 390]) {
     await expect(page.locator(".markdown-content").getByText("They are stored in your own browser")).toBeVisible({ timeout: 60_000 })
     await expect(page.getByText(/^Fact check: 1 of 1 claims supported/)).toBeVisible()
 
-    // A citation opens the passage it names.
-    await page.getByRole("button", { name: "Show source 1" }).first().click()
-    await expect(page.getByRole("listitem").filter({ hasText: "How QuantumPDF answers.pdf" }).filter({ hasText: "% match" }).first()).toBeFocused()
+    // A citation opens its page, with the cited passage marked. Keyboard only.
+    const citation = page.getByRole("button", { name: "Show source 1" }).first()
+    await citation.focus()
+    await page.keyboard.press("Enter")
+    const viewer = phone ? page.getByRole("dialog") : page.getByRole("complementary", { name: /^Source 1: How QuantumPDF answers\.pdf, Pages? \d/ })
+    await expect(viewer.getByRole("heading", { name: "How QuantumPDF answers.pdf" })).toBeVisible()
+    await expect(viewer.getByText(/^Pages? \d+(–\d+)?, Source 1$/)).toBeVisible()
+    const cited = viewer.locator("mark")
+    await expect(cited).toBeInViewport()
+    await expect(cited).toContainText("stored in your own browser")
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+
+    const edges = async () => Object.values((await viewer.boundingBox())!).map(Math.round)
+    if (phone) {
+      // It covers the screen (once it has slid in), and the page behind it cannot be reached.
+      await expect.poll(edges).toEqual([0, 0, width, 844])
+      await expect(viewer.getByRole("button", { name: "Close" })).toBeVisible()
+    } else {
+      // It stands beside the chat, which stays in use.
+      const chat = (await page.getByRole("main").boundingBox())!
+      const [x, , w] = await edges()
+      expect(Math.round(chat.x + chat.width)).toBe(x)
+      expect(x + w).toBe(width)
+      await expect(viewer).toBeFocused()
+      await page.locator("#chat-input").fill("Still usable")
+      await expect(page.locator("#chat-input")).toHaveValue("Still usable")
+      // The list under the answer opens it too.
+      await page.getByText(/^Sources \(\d+\)$/).click()
+      await page.getByRole("button", { name: "Open the page, source 1" }).click()
+      await expect(viewer).toBeFocused()
+    }
+
+    // Escape closes it and gives focus back to what opened it.
+    await page.keyboard.press("Escape")
+    await expect(viewer).toBeHidden()
+    if (phone) await expect(citation).toBeFocused()
+    else await expect(page.getByRole("button", { name: "Open the page, source 1" })).toBeFocused()
+
+    // So does its button.
+    await citation.click()
+    await viewer.getByRole("button", { name: phone ? "Close" : "Close source" }).click()
+    await expect(viewer).toBeHidden()
+    await expect(citation).toBeFocused()
   })
 }
 

@@ -2,6 +2,7 @@
 
 import { AnswerProgress } from "@/components/answer-progress"
 import { AnswerSources } from "@/components/answer-sources"
+import { showSource } from "@/components/source-viewer"
 import { AnswerText } from "@/components/answer-text"
 import { AnswerSurface, loadSurfaceRenderer } from "@/components/answer-surface"
 import { AnswerImages } from "@/components/document-images"
@@ -106,13 +107,13 @@ function Problems({ title, items }: { title: string; items: string[] }) {
 }
 
 export function ChatMessage({ message, onAsk, busy }: { message: Message; onAsk: (question: string) => void; busy: boolean }) {
-  const [cited, setCited] = useState<{ index: number; nonce: number }>()
   const isUser = message.role === "user"
   const metadata = message.metadata ?? {}
   const passages = getNumberedChunks(message)
   const { text, ui } = splitAnswer(answerOnly(message.content))
   const hasUi = ui !== null
-  const onCite = (index: number) => setCited({ index, nonce: Date.now() })
+  // A citation opens its page in the source viewer; the list under the answer stays for reading them all.
+  const onCite = (index: number) => passages[index] && showSource(passages[index], index + 1)
 
   // Fetched while the answer is still being written, so the footer below it does not jump later.
   useEffect(() => {
@@ -146,7 +147,7 @@ export function ChatMessage({ message, onAsk, busy }: { message: Message; onAsk:
                 <CopyButton text={text} />
               </div>
               {metadata.images && <AnswerImages images={metadata.images} />}
-              {passages.length > 0 && <AnswerSources passages={passages} focus={cited} />}
+              {passages.length > 0 && <AnswerSources passages={passages} onOpen={onCite} />}
               <AnswerDetails metadata={metadata} />
             </div>
           )}

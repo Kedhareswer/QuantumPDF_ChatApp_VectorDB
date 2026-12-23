@@ -46,7 +46,7 @@ Every box in the lower half except the search and the draft is a switch in **Set
 
 ## What it does
 
-- **Answers with sources.** Click a number in the answer to read the passage behind it.
+- **Answers with sources.** Click a number in the answer to open the page it cites, with the passage marked, beside the chat.
 - **Answers you can act on.** The model may add key figures, tabs, a choice or follow-up buttons to an answer. It writes them as [A2UI](https://a2ui.org) v1.0, an open format for interfaces written by AI, and the app draws them with the A2UI renderer in its own style. A button asks the next question for you.
 - **Reads many formats.** PDF up to 100 MB; Word, PowerPoint, Excel, OpenDocument, RTF, EPUB and CSV up to 50 MB; PNG, JPEG and other pictures.
 - **Reads scans.** A PDF without text is read again with OCR. Turn on "Read scanned pages too" for files that mix text and scans.
@@ -108,6 +108,7 @@ CI also runs the Pinecone and Weaviate code against local copies of both databas
 | `components/start-guide.tsx` | First steps and suggested questions |
 | `components/setup-panel.tsx`, `pipeline-settings.tsx` | Provider, pipeline and data settings |
 | `components/chat-message.tsx`, `answer-*.tsx`, `composer.tsx` | Answers, sources and the question box |
+| `components/source-viewer.tsx`, `lib/source-page.ts` | The cited page beside the chat |
 | `lib/a2ui-answer.ts`, `components/a2ui-*.tsx` | The interactive part of an answer (A2UI) |
 | `hooks/use-document-queue.ts` | Reading and indexing added files |
 | `lib/rag-engine.ts` | The pipeline in the diagram |

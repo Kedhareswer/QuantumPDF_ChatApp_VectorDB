@@ -140,6 +140,10 @@ None are required: visitors paste their own provider key, which is kept in memor
 - **Testing:** Vitest + @testing-library/react + jsdom, Playwright (E2E)
 - **Icons:** Lucide React
 
+## Source viewer
+
+A citation opens `components/source-viewer.tsx`: beside the chat from 1280 px (the chat stays usable; Escape or its button closes it), over the chat below that (the app's `Modal`). Focus returns to what opened it. `lib/source-page.ts` builds what it shows from the document's passages: those on the cited page, joined without their overlap, with the cited one marked; for files without pages, two passages on each side. Original files are not kept, so it is the text read from the page, not a picture of it, and it says so. If the passage cannot be found, the page is shown without a mark and a line says so.
+
 ## Interactive answers (A2UI)
 
 An answer is Markdown text, complete on its own. With "Interactive answers" on (the default), the answer prompt also lets the model end it with one fenced `a2ui` block of [A2UI v1.0](https://a2ui.org) messages, one JSON object per line.

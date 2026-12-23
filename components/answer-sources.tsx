@@ -1,33 +1,17 @@
 "use client"
 
 import type { Passage } from "@/lib/answer-passages"
+import { placeOf } from "@/lib/source-page"
 import { ChevronDown } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 
 /** PDF text breaks lines where the page did. Join those that stop in the middle of a sentence. */
 const unwrap = (text: string) => text.replace(/([^\n])\n(?=\p{Ll})/gu, "$1 ")
 
-const place = ({ page, pageEnd, section }: Passage) =>
-  page ? (pageEnd && pageEnd > page ? `Pages ${page}–${pageEnd}` : `Page ${page}`) : (section ?? "")
-
-/** The passages behind an answer. Passage n is citation n; `focus` is set when a citation is clicked. */
-export function AnswerSources({ passages, focus }: { passages: Passage[]; focus?: { index: number; nonce: number } }) {
+/** The passages behind an answer. Passage n is citation n; `onOpen` shows one on its page. */
+export function AnswerSources({ passages, onOpen }: { passages: Passage[]; onOpen: (index: number) => void }) {
   const [open, setOpen] = useState(false)
   const [expanded, setExpanded] = useState<ReadonlySet<number>>(new Set())
-  const [seen, setSeen] = useState<number>()
-  const rows = useRef<Array<HTMLLIElement | null>>([])
-
-  if (focus && focus.nonce !== seen) {
-    setSeen(focus.nonce)
-    setOpen(true)
-    setExpanded(new Set(expanded).add(focus.index))
-  }
-  useEffect(() => {
-    if (!focus) return
-    const row = rows.current[focus.index]
-    row?.focus({ preventScroll: true })
-    row?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" })
-  }, [focus])
 
   const toggle = (index: number) => {
     const next = new Set(expanded)
@@ -47,23 +31,31 @@ export function AnswerSources({ passages, focus }: { passages: Passage[]; focus?
           return (
             <li
               key={index}
-              ref={(node) => { rows.current[index] = node }}
-              tabIndex={-1}
-              className="flex gap-3 p-3 outline-offset-0 transition-colors duration-200 focus:bg-accent focus:outline-none"
+              className="flex gap-3 p-3"
             >
               <span aria-hidden="true" className="flex h-5 min-w-5 shrink-0 items-center justify-center bg-black px-1 font-mono text-[11px] font-bold text-white">{index + 1}</span>
               <div className="min-w-0 flex-1 space-y-1">
                 <p className="text-sm font-medium [overflow-wrap:anywhere]">{passage.documentName || passage.source}</p>
                 <p className="text-xs text-gray-600">
-                  {[place(passage), `${Math.round(passage.similarity * 100)}% match`].filter(Boolean).join(", ")}
+                  {[placeOf(passage), `${Math.round(passage.similarity * 100)}% match`].filter(Boolean).join(", ")}
                 </p>
                 <p className={`text-sm leading-6 text-gray-700 [overflow-wrap:anywhere] ${full ? "whitespace-pre-wrap" : "line-clamp-2"}`}>{unwrap(passage.content)}</p>
-                {passage.content.length > 150 && (
-                  <button type="button" aria-expanded={full} onClick={() => toggle(index)} className="min-h-6 text-xs font-semibold underline underline-offset-4 hover:no-underline">
-                    {full ? "Show less" : "Show the whole passage"}
-                    <span className="sr-only"> of source {index + 1}</span>
+                <div className="flex flex-wrap gap-x-4">
+                  {passage.content.length > 150 && (
+                    <button type="button" aria-expanded={full} onClick={() => toggle(index)} className="min-h-6 text-xs font-semibold underline underline-offset-4 hover:no-underline">
+                      {full ? "Show less" : "Show the whole passage"}
+                      <span className="sr-only"> of source {index + 1}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={`${passage.page ? "Open the page" : "Open in the file"}, source ${index + 1}`}
+                    onClick={() => onOpen(index)}
+                    className="min-h-6 text-xs font-semibold underline underline-offset-4 hover:no-underline"
+                  >
+                    {passage.page ? "Open the page" : "Open in the file"}
                   </button>
-                )}
+                </div>
               </div>
             </li>
           )

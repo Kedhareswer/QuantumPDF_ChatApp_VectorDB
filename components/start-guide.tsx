@@ -115,7 +115,7 @@ export function StartGuide({ queue, onConnect, onPickFiles, onSample, onAsk }: S
           {documentText}
         </Step>
         <Step number={3} title="Ask a question" done={false} current={false}>
-          Click a number in the answer to read the passage behind it.
+          Click a number in the answer to open the page it cites.
         </Step>
       </ol>
     </div>
